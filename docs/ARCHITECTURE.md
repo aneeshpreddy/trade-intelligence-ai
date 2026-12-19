@@ -1,0 +1,190 @@
+# Architecture notes — Trade Intelligence AI v1.0
+
+These notes explain how the app is built and why. Read them before you change the data flow, the schema
+or a strategy. The [README](../README.md) covers how to run, test and build the app.
+
+## 1. Overview
+
+```
+┌──────────────────────── Tauri app (desktop/) ────────────────────────┐
+│  Rust shell (src-tauri/src/lib.rs)                                   │
+│   · starts backend/run.sh if :8000 is free, stops it on quit         │
+│   · menu-bar icon, close-to-tray, native notifications               │
+│  React UI (src/)  ── polls JSON over HTTP ──┐                        │
+└─────────────────────────────────────────────┼────────────────────────┘
+                                              ▼
+┌──────────────── FastAPI on 127.0.0.1:8000 (backend/tia/) ────────────┐
+│  api/routes.py  →  services/*  →  models.py (SQLAlchemy)  →  SQLite  │
+│                         ▲                                            │
+│  FeedEngine (services/feed.py): background task, one simulated       │
+│  5-minute bar per tick → ingest → analyze → signals → paper fills    │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+- **One process owns the data.** The backend is the only writer. The UI is a stateless client: it polls
+  `/api/status` every 1.5 s, and the views refetch whenever the simulation clock moves (with 8–15 s
+  fallback timers). Alerts are picked up incrementally through `GET /api/alerts?after_id=`.
+- **Loopback only, no auth.** uvicorn binds to `127.0.0.1`. CORS allows only the Tauri and Vite origins,
+  and the Tauri CSP allows only `connect-src http://127.0.0.1:8000`.
+- **Never a real order.** No module talks to a broker. `paper_orders` are filled by the code in
+  `execution.py` against stored bars.
+
+## 2. Data flow per bar
+
+`FeedEngine.tick()` advances the global **simulation clock** by 5 minutes, skipping closed sessions,
+weekends and holidays per market. Then, for each watched instrument whose session is open, it runs
+`_process_instrument`:
+
+1. **Ingest:** `provider.bars_since()` returns the new bar(s), and `upsert_bars` writes them to
+   `market_prices` (`ON CONFLICT DO UPDATE`, so re-running is idempotent).
+2. **Paper fills:** `paper.process_bar` fills orders that were pending at this bar's open, then checks
+   stops and targets of open trades on this bar. On the last bar of a session it squares off intraday
+   trades at the close, if that setting is on.
+3. **Analyze:** `pipeline.analyze_and_store` recomputes indicators over the last 1000 bars and upserts
+   rows from the last stored timestamp onward. It also writes the market state and new candlestick
+   patterns, and marks patterns from the previous bar as confirmed or not.
+4. **Lifecycle:** `signals.update_lifecycle` cancels or expires ACTIVE signals (see §5).
+5. **Strategies:** `signals.run_strategies` evaluates each enabled strategy on the latest closed bar.
+   Candidates are scored, sized, explained and stored, and an alert is raised.
+6. **Auto paper-trade (opt-in):** when enabled, new ACTIVE signals get a paper order.
+7. **After the bar:** `_after_bar` updates the 15m, 1h and 1d aggregates. At session end it analyzes the
+   daily timeframe and prunes old option snapshots. Every N bars it stores an
+   options-chain snapshot.
+
+Steps 1–7 run in one write transaction per instrument, under a process-wide `write_lock`, so the API
+never sees a half-processed bar. If the provider raises an error, the loop retries with exponential
+backoff and shows *"Data feed unavailable – retrying in Ns…"*.
+
+**No lookahead.** A signal on bar *t* uses data up to and including the close of *t*. Its entry is
+filled at the open of *t+1*. `services/backtest.py` replays history with the same strategy code and the
+same `execution.py` rules, bar by bar, so live paper results and backtests can be compared directly.
+
+## 3. Database tables
+
+All timestamps are stored in **UTC**. A bar's `ts` is its **start** time. Prices use the `Money`
+column type (see §6).
+
+| Table | Purpose |
+|---|---|
+| `instruments` | Tradable symbols: market (IN/US), exchange, type (INDEX/STOCK/ETF), lot size, tick size, and `data_feed` (SIMULATED / HISTORICAL / LIVE). Unique on (symbol, exchange, data_feed), so imported history never mixes with simulated bars. |
+| `market_prices` | OHLCV bars per (instrument, timeframe, ts). 5m bars come from the provider; 15m/1h/1d are aggregated from 5m, anchored at session open. `source` marks SIMULATED or HISTORICAL. |
+| `technical_indicators` | EMA 9/20/50/200, RSI 14, MACD 12/26/9, ATR 14, ADX 14 (+DI/−DI), Bollinger 20/2, session VWAP, 20-bar volume SMA. `calc_version` records which formula produced each row. |
+| `candlestick_patterns` | 17 patterns (engulfing, hammer, shooting star, morning/evening star, …) with direction, strength 0–100, and `confirmed`, which is set from the next bar. |
+| `market_state` | Per-bar trend state (BULLISH / BEARISH / SIDEWAYS) with a trend score, momentum state and score, and volatility regime, used by the strategies, the scoring and the UI. |
+| `option_contracts` | Option contracts per underlying, expiry, strike and type. |
+| `options_snapshot` | Time series of price, IV, OI, volume and Greeks per contract. Snapshots are pruned at session end so the database stays small. |
+| `strategies` | Registered strategies with their current parameters, version and enabled flag. |
+| `signals` | One trade idea: direction, entry/stop/target, score with a per-factor breakdown, suggested quantity, risk amount, explanation, options idea, status and reason, `valid_until`, and the strategy version that produced it. |
+| `paper_orders` | Simulated orders created from a signal (PENDING → FILLED / CANCELED / REJECTED). |
+| `paper_trades` | Simulated positions: entry/exit price and time, quantity, fees, gross and net P&L, exit reason (STOP / TARGET / SESSION_END / MANUAL, or END_OF_DATA in backtests). |
+| `trade_events` | Audit log for signals and trades: created, filled, canceled, expired, exited, with a message. |
+| `strategy_performance` | Metrics per strategy version, currency and run type (PAPER or BACKTEST): trades, wins/losses, win rate, net P&L, profit factor, average R, max drawdown, and in `details` the equity curve and results by score bucket. Each backtest is one row, with `is_tentative` set unless the data was HISTORICAL. P&L is never summed across currencies. |
+| `ingestion_runs` | One row per ingestion or import job: provider, kind, rows inserted/updated, status and error. |
+| `alerts` | UI notifications (new signal, fill, exit, feed problems). The UI reads them incrementally. |
+| `app_state` | Key/value state that has to survive restarts, such as the simulation clock. |
+
+The schema is defined in `tia/models.py` and versioned with Alembic (`backend/alembic/versions/`). The
+backend applies pending migrations at startup. To change the schema, edit the models, then run
+`uv run alembic revision --autogenerate -m "..."` and review the generated file. SQLite needs batch mode
+for `ALTER`, which `env.py` turns on.
+
+## 4. Backend modules
+
+| Module | Responsibility |
+|---|---|
+| `config.py` | Settings (Pydantic) stored as JSON in the data directory: watchlist, risk, fees, alerts, simulation. |
+| `types.py`, `db.py` | `Money` / `UTCDateTime` column types; engine set-up (WAL, `busy_timeout`, foreign keys); `session_scope(write=True)` which takes the write lock. |
+| `market_calendar.py` | NSE 09:15–15:30 IST and US 09:30–16:00 ET sessions, holiday rules, bar start times, next and previous session. |
+| `catalog.py` | The instruments you can add to the watchlist, with lot sizes and simulation parameters. |
+| `providers/` | `MarketDataProvider` interface (`instruments`, `history`, `bars_since`) and `SimulatedProvider`. A live provider implements the same three methods. |
+| `analytics/` | Pure functions on DataFrames: `indicators.py`, `patterns.py`, `market_state.py`, and `analyze.py`, which runs all three. They have no database access, so they are easy to test and the backtester reuses them. |
+| `options/` | Black-Scholes price, Greeks and implied volatility; expiry calendars; synthetic chains with a volatility smile. |
+| `strategies/` | `Strategy` base class and the two rule sets; `registry.py` syncs them into the `strategies` table. |
+| `scoring.py` | The 0–100 score (§5). |
+| `risk.py` | Position sizing, fee estimate, portfolio limits. |
+| `execution.py` | Fill and exit rules shared by paper trading and backtests. |
+| `explain.py` | The written explanation, built from templates. |
+| `services/ingestion.py` | Upserts, aggregation, history seeding, CSV and Yahoo import. |
+| `services/pipeline.py` | Runs the analytics and stores the results incrementally. |
+| `services/signals.py` | Signal generation, lifecycle and portfolio checks. |
+| `services/paper.py` | Paper orders and trades. |
+| `services/options_service.py` | Option snapshots, latest chain with PCR and max pain, spread idea for a signal. |
+| `services/performance.py`, `services/backtest.py` | Metrics, and the bar-by-bar backtester. |
+| `services/feed.py` | `FeedEngine`: the simulation clock and the per-bar loop. |
+| `api/` | FastAPI routes under `/api` and request schemas. Interactive docs at `/docs`. |
+
+## 5. Signals
+
+**Strategies are deterministic rules.** Given the same bars and parameters they give the same signals.
+V1 ships two:
+
+- **Trend Breakout** (`trend_breakout`): the close breaks the 20-bar high (or low) for the first time; the
+  market-state trend agrees; ADX ≥ 20; volume ≥ 1.3× its average; RSI not stretched (< 75 for longs,
+  > 25 for shorts). Stop = 1.5 × ATR; target at 2R.
+- **Confirmed Pattern Reversal** (`pattern_reversal`): a bullish (bearish) pattern on the previous bar,
+  RSI oversold (overbought), price at the lower (upper) Bollinger Band, *and* the current bar confirms
+  by closing beyond the pattern. It does not trade against a strong trend.
+
+Neither strategy signals when fewer than 4 bars are left in the session.
+
+**Score (0–100)** is a weighted sum: trend 25, momentum 20, volume 20, volatility 15, pattern 10,
+higher-timeframe agreement 10. The weights depend on the strategy's style (trend or reversal). The score
+ranks signals; it is **not a probability**. The Performance tab shows results by score bucket so you can
+check whether higher scores actually did better.
+
+**Sizing.** Risk per trade is a percentage of the paper equity in that market's currency. Quantity =
+risk ÷ |entry − stop|, rounded down to whole lots for NSE (lot size) or whole shares for the US. If
+even one lot would risk more than the maximum risk %, the signal is stored as **REJECTED** with the
+reason. The portfolio checks (maximum open positions, daily loss limit) block new paper orders.
+
+**Lifecycle.**
+
+```
+            ┌─ price hits the stop before entry / trend flips ─→ CANCELED
+ACTIVE ─────┼─ valid_until passed / session ended ─────────────→ EXPIRED
+            ├─ user cancels ───────────────────────────────────→ CANCELED
+            └─ paper order filled ─────────────────────────────→ FILLED  → paper_trade OPEN → CLOSED
+REJECTED  (created this way when the risk checks fail)
+```
+
+**Explanations** are filled-in templates from `explain.py`. They state the facts the rule used, the
+levels, the size, the estimated round-trip cost as a percentage of the risk, and the main risks. No LLM
+is called, so they cannot invent reasons. An LLM could be added later to rephrase the same facts, but
+never to choose trades.
+
+## 6. Design decisions
+
+- **Money as scaled integers.** `Money` stores `Decimal × 10 000` in an INTEGER column, which avoids
+  float rounding in stored prices and P&L and sorts correctly in SQLite. Analytics convert to float64
+  arrays when they load data (`load_bars`), because pandas and NumPy are float-based.
+- **Aware UTC datetimes everywhere.** `UTCDateTime` refuses naive datetimes. Exchange-local time is only
+  used for display and calendar logic.
+- **Simulated time, not wall-clock time.** Real markets are closed half the day and on weekends, which
+  would leave a demo idle. A persistent simulation clock lets both markets "trade" on demand, with
+  Pause/Step controls, while the session rules stay realistic. The generator is seeded per
+  (seed, symbol, timestamp), so a bar comes out the same no matter how it is reached.
+- **SIMULATED vs HISTORICAL are separate instruments.** This keeps synthetic and real data out of each
+  other's indicators and backtests. Anything not computed on HISTORICAL data is labelled *tentative*,
+  and the UI shows a permanent banner.
+- **SQLite with WAL + one write lock.** One user and one writer process: WAL gives concurrent reads, and
+  a single `RLock` turns writer contention into simple queuing. If this outgrows SQLite, the models are
+  plain SQLAlchemy and can move to Postgres.
+- **Polling instead of WebSockets.** At one bar every few seconds, a 1.5 s status poll that triggers
+  refetches is simple and robust, and it recovers on its own after the backend restarts.
+- **Versioned calculations.** Indicator, pattern and market-state rows carry a version string, and a
+  strategy's version increases when its parameters change, so every stored signal can be traced to the
+  exact rules that produced it.
+- **Same execution rules for paper and backtest.** Entry at the next bar's open plus slippage. If the bar
+  gaps through the stop, the exit is at the open. If one bar touches both the stop and the target, the
+  stop is assumed (conservative).
+
+## 7. Adding things
+
+- **A strategy:** subclass `Strategy` in `tia/strategies/`, define `id`, `name`, `description`,
+  `style`, `default_params` and `evaluate(ctx) -> SignalCandidate | None`, register it in `registry.py`, and add a
+  test that builds bars by hand (see `tests/test_strategies_backtest.py`).
+- **A data provider:** implement `MarketDataProvider`. Store its credentials in the macOS Keychain (for
+  example with the `keyring` package), never in `settings.json`. Respect its rate limits with
+  `RateLimiter`, and give its instruments `data_feed = LIVE`.
+- **A live broker:** out of scope until the regulatory requirements (SEBI algo-trading rules in India;
+  broker and FINRA rules in the US) have been reviewed. Keep it behind a separate, explicit switch.

@@ -1,0 +1,55 @@
+"""`tia` command: run the server, migrate, or run a quick backtest from the terminal."""
+
+from __future__ import annotations
+
+import argparse
+import json
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="tia", description="Trade Intelligence AI backend")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    srv = sub.add_parser("serve", help="run the API (127.0.0.1 only)")
+    srv.add_argument("--port", type=int, default=8000)
+    srv.add_argument("--reload", action="store_true")
+    sub.add_parser("migrate", help="apply database migrations")
+    bt = sub.add_parser("backtest", help="run a backtest and print the summary")
+    bt.add_argument("strategy")
+    bt.add_argument("instrument", help="instrument key, e.g. NSE:NIFTY")
+    bt.add_argument("--timeframe", default="5m")
+    bt.add_argument("--feed", default="SIMULATED")
+    args = ap.parse_args()
+
+    if args.cmd == "serve":
+        import uvicorn
+
+        uvicorn.run("tia.main:app", host="127.0.0.1", port=args.port, reload=args.reload)
+    elif args.cmd == "migrate":
+        from tia.migrate import upgrade_head
+
+        upgrade_head()
+        print("database is at the latest migration")
+    elif args.cmd == "backtest":
+        from sqlalchemy import select
+
+        from tia.config import load_settings
+        from tia.db import session_scope
+        from tia.migrate import upgrade_head
+        from tia.models import Instrument
+        from tia.services.backtest import run_backtest
+
+        upgrade_head()
+        exch, sym = args.instrument.split(":")
+        with session_scope(write=True) as s:
+            inst = s.scalars(select(Instrument).where(Instrument.symbol == sym, Instrument.exchange == exch,
+                                                      Instrument.data_feed == args.feed)).first()
+            if inst is None:
+                raise SystemExit(f"no {args.feed} instrument {args.instrument}")
+            r = run_backtest(s, args.strategy, inst.id, args.timeframe, load_settings())
+            r.pop("trades")
+            r.pop("equity_curve")
+            print(json.dumps(r, indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()
