@@ -9,8 +9,11 @@ Each poll, per instrument:
   generated for that period, and one alert says so.
 * Some minutes after a session closes, the official daily and hourly bars are fetched and the daily step
   runs (daily trades, daily strategies).
-* Option chains every 15 minutes in session: real ones for US underlyings (Yahoo), synthetic ones priced
-  off the real spot for NSE (Yahoo has no Indian chains; labelled simulated everywhere).
+* Option chains every 15 minutes in session: real ones for US underlyings (Yahoo) and, with a Zerodha
+  session, for NSE underlyings (Kite); otherwise NSE chains are modelled around the real spot.
+
+NSE instruments use Zerodha (Kite Connect) when it is chosen in settings and logged in; otherwise Yahoo.
+A Zerodha session that expires mid-day drops back to Yahoo at the next poll, with one alert a day.
 
 Freshness per market: how many completed bars are missing. While a market is open and more than
 `stale_bars` bars are missing, the feed is STALE.
@@ -33,9 +36,10 @@ from tia.db import session_scope
 from tia.enums import AlertLevel, DataSource
 from tia.models import Instrument
 from tia.providers.base import Bar, ProviderError
+from tia.providers.kite import KiteError, KiteProvider, KiteSessionExpired
 from tia.providers.yahoo import YahooProvider, bar_end
 from tia.providers.yahoo_options import TickerFactory, fetch_us_chain
-from tia.services import bar_pipeline, ingestion, market_data, paper, pipeline, signals
+from tia.services import bar_pipeline, broker, ingestion, market_data, paper, pipeline, signals
 from tia.services.common import add_alert, get_state, load_bars, set_state
 from tia.services.options_service import (
     last_snapshot_ts,
@@ -72,6 +76,8 @@ class LiveStatus:
     last_poll_at: str | None = None
     bars_processed: int = 0
     errors: list[str] = field(default_factory=list)
+    sources: dict[str, str] = field(default_factory=dict)  # market -> "yahoo" / "zerodha"
+    notes: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -92,13 +98,24 @@ def bars_between(market: str, after: datetime, upto: datetime) -> int:
     return n
 
 
+Provider = YahooProvider | KiteProvider
+
+
 class LiveFeed:
     def __init__(self, provider_factory: Callable[[], YahooProvider] = YahooProvider,
-                 chain_ticker: TickerFactory | None = None) -> None:
+                 chain_ticker: TickerFactory | None = None,
+                 india: Callable[[datetime], KiteProvider | None] = broker.active_provider) -> None:
         self.provider = provider_factory()
         self.chain_ticker = chain_ticker
+        self.india = india
+        self._india_now: KiteProvider | None = None  # resolved once per poll
         self.status = LiveStatus()
         self.ready = False
+
+    def provider_for(self, market: str) -> Provider:
+        if market == "IN" and self._india_now is not None:
+            return self._india_now
+        return self.provider
 
     # -- set-up --------------------------------------------------------------------------------------
     def bootstrap(self, note: Callable[[str], None] = lambda m: None, now: datetime | None = None) -> None:
@@ -114,15 +131,16 @@ class LiveFeed:
                 spec = spec_for(key)
                 if spec is not None:
                     ids.append(market_data.live_instrument(s, spec, True).id)
+        self._india_now = self.india(now)
         for n, inst_id in enumerate(ids, 1):
             with session_scope() as s:
                 row = s.get(Instrument, inst_id)
                 assert row is not None
-                label = row.key
+                label, market = row.key, row.market
                 missing = [tf for tf in market_data.SYNC_TIMEFRAMES if ingestion.last_bar(s, inst_id, tf) is None]
             if missing:
                 note(f"Fetching real history for {label} ({n}/{len(ids)})…")
-                market_data.sync_instrument(self.provider, inst_id, missing, now=now)
+                market_data.sync_instrument(self.provider_for(market), inst_id, missing, now=now)
             with session_scope(write=True) as s:
                 if get_state(s, progress_key(inst_id)) is None:  # start live processing after the stored history
                     last = ingestion.last_bar(s, inst_id, "5m")
@@ -139,14 +157,25 @@ class LiveFeed:
         settings = settings or load_settings()
         now = now or datetime.now(UTC)
         st = LiveStatus(last_poll_at=now.isoformat())
+        self._india_now = self.india(now)
+        if settings.broker.india_data == "ZERODHA" and self._india_now is None:
+            self._login_needed(st, now)
+        st.sources = {"IN": "zerodha" if self._india_now is not None else "yahoo", "US": "yahoo"}
         with session_scope() as s:
             ids = [i.id for i in s.scalars(select(Instrument).where(
                 Instrument.is_active.is_(True), Instrument.data_feed == DataSource.LIVE).order_by(Instrument.id))]
         failures = 0
         for inst_id in ids:
             try:
-                st.bars_processed += self._poll_instrument(inst_id, now, settings)
-                self._daily(inst_id, now, settings)
+                try:
+                    st.bars_processed += self._poll_instrument(inst_id, now, settings)
+                    self._daily(inst_id, now, settings)
+                except KiteSessionExpired:  # ended mid-day: NSE continues on Yahoo from this poll on
+                    self._india_now = None
+                    st.sources["IN"] = "yahoo"
+                    self._login_needed(st, now)
+                    st.bars_processed += self._poll_instrument(inst_id, now, settings)
+                    self._daily(inst_id, now, settings)
             except ProviderError as e:
                 failures += 1
                 st.errors.append(str(e)[:200])
@@ -158,13 +187,29 @@ class LiveFeed:
                 st.errors.append(str(e)[:200])
                 log.warning("option chain failed for instrument %s: %s", inst_id, e)
         if ids and failures == len(ids):
-            raise ProviderError(f"Yahoo unavailable for every instrument: {st.errors[0]}")
+            raise ProviderError(f"Market data unavailable for every instrument: {st.errors[0]}")
         st.markets = self._freshness(ids, now, settings)
         self.status = st
         return st
 
+    def _login_needed(self, st: LiveStatus, now: datetime) -> None:
+        note = "Zerodha is not logged in: NSE data comes from Yahoo until you log in (Settings)."
+        if note not in st.notes:
+            st.notes.append(note)
+        self._alert_once(now, "zerodha_login", "Zerodha: log in to use its data",
+                         "NSE prices come from Yahoo (delayed) until you log in to Zerodha in Settings. "
+                         "Kite sessions end at 6 AM IST every day.")
+
+    def _alert_once(self, now: datetime, key: str, title: str, body: str) -> None:
+        """One alert per key and day."""
+        day_key = f"alerted:{key}:{now.date().isoformat()}"
+        with session_scope(write=True) as s:
+            if get_state(s, day_key):
+                return
+            set_state(s, day_key, True)
+            add_alert(s, AlertLevel.WARNING, title, body, notify=True)
+
     def _poll_instrument(self, inst_id: int, now: datetime, settings: Settings) -> int:
-        grace = timedelta(seconds=self.provider.grace_s)
         with session_scope() as s:
             inst = s.get(Instrument, inst_id)
             assert inst is not None
@@ -172,12 +217,14 @@ class LiveFeed:
             done_iso = get_state(s, progress_key(inst_id))
         if spec is None:
             return 0
+        provider = self.provider_for(spec.market)
+        grace = timedelta(seconds=provider.grace_s)
         done = datetime.fromisoformat(done_iso) if done_iso else None
         expected = cal.latest_complete_bar(spec.market, now - grace)
         if expected is None or (done is not None and done >= expected):
             return 0
         last = Bar(done, 0, 0, 0, 0, 0) if done else None
-        new = self.provider.bars_since(spec, last, now)  # network, outside the write lock
+        new = provider.bars_since(spec, last, now)  # network, outside the write lock
         if not new:
             return 0
         if len(new) > settings.live.catchup_max_bars:
@@ -230,7 +277,7 @@ class LiveFeed:
         behind = progress is None or datetime.fromisoformat(progress) < sess.close_utc - BAR
         if behind and now - sess.close_utc < timedelta(hours=1):
             return  # intraday bars of that session first (so daily trades see every stop); Yahoo may skip one
-        market_data.sync_instrument(self.provider, inst_id, ("1d", "1h"), now=now)
+        market_data.sync_instrument(self.provider_for(market), inst_id, ("1d", "1h"), now=now)
         with session_scope(write=True) as s:
             inst = s.get(Instrument, inst_id)
             assert inst is not None
@@ -264,6 +311,22 @@ class LiveFeed:
                 assert inst is not None
                 snapshot_real_chain(s, inst, now, spot or spot_bar, quotes, settings)
                 prune_keep_daily(s, inst_id, now, market)
+        elif self._india_now is not None:
+            rate = settings.risk_free_rate_in
+            try:
+                spot, lot, nse = self._india_now.option_chain(symbol, now, rate, spot_bar)  # network
+            except KiteError as e:
+                raise ProviderError(f"Zerodha option chain for {symbol}: {e}") from e
+            if not nse:
+                return
+            with session_scope(write=True) as s:
+                inst = s.get(Instrument, inst_id)
+                assert inst is not None
+                if lot and lot != inst.lot_size:
+                    log.info("lot size of %s is %d on Zerodha (was %d)", symbol, lot, inst.lot_size)
+                    inst.lot_size = lot
+                snapshot_real_chain(s, inst, now, spot, nse, settings)
+                prune_keep_daily(s, inst_id, now, market)
         else:
             spec = spec_for(key)
             if spec is None:
@@ -275,7 +338,6 @@ class LiveFeed:
                 prune_snapshots(s, inst_id, now)
 
     def _freshness(self, ids: list[int], now: datetime, settings: Settings) -> dict[str, MarketFreshness]:
-        grace = timedelta(seconds=self.provider.grace_s)
         out: dict[str, MarketFreshness] = {}
         with session_scope() as s:
             for inst_id in ids:
@@ -283,7 +345,7 @@ class LiveFeed:
                 assert inst is not None
                 m = inst.market
                 if m not in out:
-                    exp = cal.latest_complete_bar(m, now - grace)
+                    exp = cal.latest_complete_bar(m, now - timedelta(seconds=self.provider_for(m).grace_s))
                     out[m] = MarketFreshness(m, cal.session_containing(m, now) is not None,
                                              exp.isoformat() if exp else None)
                 f = out[m]

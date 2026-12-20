@@ -63,6 +63,13 @@ class LiveSettings(BaseModel):
     catchup_max_bars: int = Field(100, ge=10, le=2000, description="Longer gaps are filled in bulk, without signals")
 
 
+class BrokerSettings(BaseModel):
+    """Where real NSE data comes from. ZERODHA needs a Kite Connect API key (paid Connect plan) and a daily
+    login; credentials live in the macOS Keychain, never here. Without a valid session, Yahoo is used."""
+
+    india_data: Literal["YAHOO", "ZERODHA"] = Field("YAHOO", description="Real-data source for NSE instruments")
+
+
 class IndiaCharges(BaseModel):
     """Statutory charges on NSE trades, in % of traded value. Checked 2026-12-20: the 2026 budget raised STT
     on futures sales from 0.02% to 0.05% (from April 2026). Verify against your broker's contract note."""
@@ -105,6 +112,7 @@ class Settings(BaseModel):
     alerts: AlertSettings = Field(default_factory=AlertSettings)
     simulation: SimulationSettings = Field(default_factory=SimulationSettings)
     live: LiveSettings = Field(default_factory=LiveSettings)
+    broker: BrokerSettings = Field(default_factory=BrokerSettings)
     fees: FeeSettings = Field(default_factory=FeeSettings)
     risk_free_rate_in: float = 0.065
     risk_free_rate_us: float = 0.045

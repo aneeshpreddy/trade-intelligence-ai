@@ -4,6 +4,7 @@ import { Chip, Panel } from "../components/ui";
 import { usePoll } from "../hooks";
 import { ensurePermission, notify } from "../notify";
 import { RealData } from "./RealData";
+import { Zerodha } from "./Zerodha";
 
 export function Settings({ onSaved }: { onSaved: () => void }) {
   const remote = usePoll<S>(() => get("/settings"), 60000);
@@ -82,6 +83,8 @@ export function Settings({ onSaved }: { onSaved: () => void }) {
             real data fetches history for the watchlist, which can take a minute.
           </p>
         </Panel>
+
+        <Zerodha s={s} set={(b) => set("broker", b)} />
 
         <Panel title="Watchlist">
           <div className="form-grid">

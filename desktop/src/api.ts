@@ -36,6 +36,7 @@ export const post = <T,>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body instanceof FormData ? body : JSON.stringify(body ?? {}) });
 export const put = <T,>(path: string, body: unknown) => request<T>(path, { method: "PUT", body: JSON.stringify(body) });
 export const patch = <T,>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
+export const del = <T,>(path: string) => request<T>(path, { method: "DELETE" });
 
 // ---- types ------------------------------------------------------------------------------------------
 export type Market = "IN" | "US";
@@ -56,6 +57,9 @@ export interface LiveStatus {
   last_poll_at: string | null;
   bars_processed: number;
   errors: string[];
+  /** market -> where its bars come from */
+  sources: Partial<Record<Market, "yahoo" | "zerodha">>;
+  notes: string[];
 }
 
 export type DataMode = "SIMULATED" | "LIVE";
@@ -436,6 +440,7 @@ export interface Settings {
   };
   alerts: { notify_new_signals: boolean; notify_trades: boolean; sound: boolean; min_score: number; notify_unproven: boolean };
   simulation: { seconds_per_bar: number; seed: number; history_days: number; options_every_n_bars: number };
+  broker: { india_data: "YAHOO" | "ZERODHA" };
   live: { poll_seconds: number; idle_poll_seconds: number; stale_bars: number; daily_delay_min: number; catchup_max_bars: number };
   fees: {
     in_flat_per_order: number; in_bps_turnover: number; us_flat_per_order: number; us_bps_turnover: number;
@@ -468,4 +473,17 @@ export interface SyncStatus {
   state: "IDLE" | "RUNNING" | "DONE" | "FAILED"; message: string; progress: string | null;
   started_at: string | null; finished_at: string | null; errors: string[]; learned_closures: Record<string, number>;
   results: { instrument: string; timeframes: Record<string, { received: number; new: number }>; errors: string[] }[];
+}
+
+/** Zerodha (Kite Connect) connection. Credentials and tokens are never sent to the UI. */
+export interface ZerodhaStatus {
+  configured: boolean;
+  api_key_hint: string | null;
+  logged_in: boolean;
+  user_id: string | null;
+  login_at: string | null;
+  expires_at: string | null;
+  redirect_url: string;
+  in_use: boolean;
+  last_error: string | null;
 }

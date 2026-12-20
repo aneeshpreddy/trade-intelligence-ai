@@ -359,6 +359,7 @@ textarea {
 
 input[type="number"],
 input[type="text"],
+input[type="password"],
 select {
   padding: 5px 8px;
   border: 1px solid var(--line-2);
@@ -1143,4 +1144,12 @@ a:hover {
 
 .mode-card input {
   margin-top: 3px;
+}
+
+.steps {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
 }

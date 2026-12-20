@@ -33,6 +33,7 @@ from tia.db import session_scope
 from tia.enums import DataSource
 from tia.models import IngestionRun, Instrument, MarketPrice
 from tia.providers.base import ProviderError
+from tia.providers.kite import KiteProvider
 from tia.providers.yahoo import INTERVAL_MINUTES, YahooProvider, bar_end, to_bars
 from tia.services import ingestion, pipeline
 from tia.services.common import load_bars
@@ -62,7 +63,7 @@ def live_instrument(session: Session, spec: InstrumentSpec, active: bool) -> Ins
 
 # -- sync --------------------------------------------------------------------------------------------
 def sync_instrument(
-    provider: YahooProvider, inst_id: int, timeframes: Iterable[str] = SYNC_TIMEFRAMES, now: datetime | None = None,
+    provider: YahooProvider | KiteProvider, inst_id: int, timeframes: Iterable[str] = SYNC_TIMEFRAMES, now: datetime | None = None,
     full: bool = False,
 ) -> dict[str, Any]:
     """Fetch and store new bars for one instrument, then analyze what changed. Returns a summary.
@@ -137,8 +138,10 @@ class SyncStatus:
 class SyncJob:
     """Runs a watchlist sync in a background thread; one at a time."""
 
-    def __init__(self, provider_factory: Callable[[], YahooProvider] = YahooProvider) -> None:
+    def __init__(self, provider_factory: Callable[[], YahooProvider] = YahooProvider,
+                 india: Callable[[], KiteProvider | None] | None = None) -> None:
         self.provider_factory = provider_factory
+        self.india = india  # None: the Zerodha provider when chosen and logged in
         self.status = SyncStatus()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -158,7 +161,7 @@ class SyncJob:
         tfs = tuple(timeframes)
         settings = load_settings()
         wanted = keys or list(settings.watchlist)
-        self.status = SyncStatus(state="RUNNING", message="Fetching real market data from Yahoo…",
+        self.status = SyncStatus(state="RUNNING", message="Fetching real market data…",
                                  started_at=datetime.now(UTC).isoformat())
         try:
             with session_scope(write=True) as s:
@@ -170,14 +173,21 @@ class SyncJob:
                         continue
                     ids.append(live_instrument(s, spec, key in settings.watchlist).id)
             provider = self.provider_factory()
+            if self.india is not None:
+                kite = self.india()
+            else:
+                from tia.services import broker
+
+                kite = broker.active_provider()
             for n, inst_id in enumerate(ids, 1):
                 self.status.progress = f"{n}/{len(ids)}"
                 with session_scope() as s:
                     inst = s.get(Instrument, inst_id)
                     label = inst.key if inst else str(inst_id)
+                    market = inst.market if inst else ""
                 self.status.message = f"Fetching {label} ({', '.join(tfs)})…"
                 try:
-                    res = sync_instrument(provider, inst_id, tfs, full=full)
+                    res = sync_instrument(kite if kite is not None and market == "IN" else provider, inst_id, tfs, full=full)
                 except Exception as e:  # one bad instrument must not stop the rest
                     log.exception("sync of %s failed", label)
                     res = {"instrument": label, "timeframes": {}, "errors": [repr(e)[:300]]}

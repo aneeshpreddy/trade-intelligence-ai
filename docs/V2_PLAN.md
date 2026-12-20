@@ -162,7 +162,7 @@ reproduced.
 | **A. Real data** ✅ | YahooProvider, backfill and archive, data-quality checks, LIVE instruments, volume fallback, learned exchange closures, US early closes. Tests run offline against a fake Yahoo. | Done: 102k real bars for the watchlist; quality report in Settings and `tia quality`. |
 | **B. Research and strategies** ✅ | Shared simulation engine with exit policies (trailing stop, exit condition, time limit), strategies declare their timeframes, candidates 1–3, research module, `research_runs`, Research tab and `tia research`. | Done: report cards for all six strategy/timeframe pairs; none passes (§4.1). |
 | **C. Live mode** (built) | Data-mode switch, wall-clock live loop, freshness monitor, live alerts for approved strategies, exit policies in the paper engine (so candidates 1–2 can paper-trade), sizing and cost model by vehicle, real US option chains, sleep/wake catch-up. | Built and tested (109 tests; real Yahoo poll, real SPY chain). Still to check: a full trading day on live data. Since no strategy is approved, live signals are all *unproven* and notify only if you opt in. |
-| **D. Broker data (later, needs your account)** | Streaming prices from your broker (Upstox, Angel One, Zerodha Kite, Dhan or Fyers), real NSE option chains, keys in the Keychain. | Live NSE data no longer depends on Yahoo. |
+| **D. Broker data** (built for Zerodha) | Prices from your broker (the user chose Zerodha Kite Connect), real NSE option chains, keys in the Keychain. | Built and tested against a fake Kite (113 tests). Still to check: a real login and a trading day with your Kite Connect key (paid plan, ₹500/month). |
 
 Out of scope: automatic real-order placement (needs SEBI's retail algo framework via a broker, and a long
 clean paper record first).
@@ -188,6 +188,17 @@ putting money behind any signal.
 - Simulated and real data have separate paper accounts, limits, performance rows and list filters.
 - Real US option chains from Yahoo (`providers/yahoo_options.py`) every 15 minutes in session; NSE chains
   stay modelled around the real spot.
+
+### Stage D as built
+
+- `providers/kite.py`: a thin HTTP client for the Kite Connect endpoints the app needs (session, profile,
+  instruments, historical candles, quotes; never orders), and `KiteProvider` with Yahoo's interface. Candles
+  go through the same normalizer. NSE chains come from the NFO contract list and quotes.
+- `secrets.py`: the macOS Keychain through `keyring`; tests use an in-memory store.
+- `services/broker.py`: credentials, the daily login (state-checked, 10-minute window, token until 6 AM IST),
+  and which provider serves NSE. `settings.broker.india_data` chooses YAHOO or ZERODHA.
+- The live poll picks the NSE provider each poll and falls back to Yahoo in the same poll when the session
+  ends. Polling candles each minute rather than a WebSocket keeps one code path for both sources.
 
 ## 6. Risks and limits
 

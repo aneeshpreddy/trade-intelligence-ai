@@ -136,6 +136,10 @@ re-runs `prepare_mode`.
    missing bars, stale) goes into `/api/status` → `feed.live`; the feed state becomes STALE while any market
    is late.
 
+**NSE provider.** Each poll asks `broker.active_provider` for a Kite provider: Zerodha chosen in settings and
+a valid session in the Keychain. Otherwise NSE uses Yahoo. A `KiteSessionExpired` during the poll deletes the
+session and retries that instrument on Yahoo in the same poll; `feed.live.sources` and `notes` tell the UI.
+
 An error on one instrument is logged and recorded; the poll fails (and the loop backs off) only when every
 instrument fails.
 
@@ -193,7 +197,7 @@ place. `tests/test_migrations.py` upgrades and downgrades a database that alread
 | `types.py`, `db.py` | `Money` / `UTCDateTime` column types; engine set-up (WAL, `busy_timeout`, foreign keys); `session_scope(write=True)` which takes the write lock. |
 | `market_calendar.py` | NSE 09:15–15:30 IST and US 09:30–16:00 ET sessions, holiday rules per year (incl. US 13:00 early closes), user-entered and learned closures, bar start times, next and previous session. |
 | `catalog.py` | The instruments you can add to the watchlist, with lot sizes and simulation parameters. |
-| `providers/` | `MarketDataProvider` interface (`instruments`, `history`, `bars_since`), `SimulatedProvider`, and `YahooProvider` (ticker mapping, normalization, completed bars only; the download function is injectable, so tests run offline), and `yahoo_options.py` (real US option chains: expiry and strike selection, mid or last price). A broker feed implements the same interface. |
+| `providers/` | `MarketDataProvider` interface (`instruments`, `history`, `bars_since`), `SimulatedProvider`, and `YahooProvider` (ticker mapping, normalization, completed bars only; the download function is injectable, so tests run offline), `yahoo_options.py` (real US option chains: expiry and strike selection, mid or last price), and `kite.py` (Zerodha Kite Connect, read-only: candles through the same normalizer, NSE option chains from quotes). |
 | `analytics/` | Pure functions on DataFrames: `indicators.py`, `patterns.py`, `market_state.py`, and `analyze.py`, which runs all three. They have no database access, so they are easy to test and the backtester reuses them. |
 | `options/` | Black-Scholes price, Greeks and implied volatility; expiry calendars; synthetic chains with a volatility smile. |
 | `strategies/` | `Strategy` base class (timeframes it runs on, research timeframes and grid, `ExitPolicy`), `VectorStrategy` for whole-series rules, the rule sets, and `registry.py`, which syncs them into the `strategies` table. `ExitPolicy` is stored on signals and trades (`to_dict` / `from_dict`). A strategy with `paper_ready = False` would be research-only; all current ones can paper-trade. |
@@ -211,6 +215,7 @@ place. `tests/test_migrations.py` upgrades and downgrades a database that alread
 | `services/options_service.py` | Option snapshots, latest chain with PCR and max pain, spread idea for a signal. |
 | `services/performance.py`, `services/backtest.py` | Metrics, and the single-instrument backtester (on the research engine). |
 | `research/engine.py`, `research/metrics.py`, `research/study.py` | Shared simulation engine; Sharpe, drawdown, random-entry test, deflated Sharpe, buy & hold; the study runner, gates and background job. |
+| `secrets.py`, `services/broker.py` | Keychain storage (`keyring`); the Zerodha login, session expiry and the choice of NSE provider. |
 | `services/feed.py` | `FeedEngine`: the run loop, the data-mode switch, the simulation clock and the simulated per-bar loop. |
 | `api/` | FastAPI routes under `/api` and request schemas. Interactive docs at `/docs`. |
 

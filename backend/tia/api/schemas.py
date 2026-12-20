@@ -36,3 +36,12 @@ class ResearchRequest(BaseModel):
 
 class SignalAction(BaseModel):
     reason: str | None = None
+
+
+class ZerodhaCredentials(BaseModel):
+    api_key: str = Field(min_length=6, max_length=64)
+    api_secret: str = Field(min_length=6, max_length=64)
+
+
+class ZerodhaLogin(BaseModel):
+    open_browser: bool = True  # open Zerodha's login page in the default browser

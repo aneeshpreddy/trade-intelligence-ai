@@ -190,11 +190,12 @@ function Freshness({ feed }: { feed: FeedStatus }) {
     <>
       {(Object.keys(markets) as Market[]).map((m) => {
         const f = markets[m]!;
-        const label = MARKET_LABEL[m];
+        const label = `${MARKET_LABEL[m]}${feed.live?.sources?.[m] === "zerodha" ? " · Zerodha" : ""}`;
         if (f.stale) return <Chip key={m} kind="down">{label} {f.missing_bars} bars late</Chip>;
         if (f.missing_bars > 0) return <Chip key={m} kind="sim">{label} catching up</Chip>;
         return <Chip key={m} kind={f.session_open ? "up" : ""}>{label} {f.session_open ? "up to date" : "closed"}</Chip>;
       })}
+      {feed.live?.notes?.some((n) => n.startsWith("Zerodha")) && <a href="#settings"><Chip kind="sim">Zerodha: log in</Chip></a>}
     </>
   );
 }

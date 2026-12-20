@@ -89,12 +89,13 @@ uv run tia backtest trend_breakout NSE:NIFTY --feed HISTORICAL           # on an
 
 ```bash
 cd backend
-uv run pytest                 # 109 tests: indicators, patterns, market state, Black-Scholes, calendars,
+uv run pytest                 # 113 tests: indicators, patterns, market state, Black-Scholes, calendars,
                               # risk/execution and India charges, providers (Yahoo offline), ingestion,
                               # data quality, migrations on populated databases, strategies/backtest,
                               # research engine (exit rules, no look-ahead, statistics, end-to-end study),
                               # live mode (poll loop, late bars, catch-up, exit rules in the paper engine,
-                              # real option chains, simulated/real separation), API
+                              # real option chains, simulated/real separation), Zerodha against a fake
+                              # Kite (Keychain-only credentials, login, fallback, NSE chains), API
 uv run ruff check .
 uv run mypy tia
 
@@ -179,6 +180,30 @@ apart and never mixed (including the daily loss limit and the open-position limi
   Greeks computed here), refreshed every 15 minutes in session: the 2 nearest expiries plus the first ones
   at least a week and a month out, strikes within ±15% of spot. No free source exists for NSE chains, so
   they stay modelled (Black-Scholes) around the real spot price.
+
+### Zerodha (Kite Connect) for NSE data
+
+Yahoo's NSE data is delayed and has no option chains. With a Zerodha account, the app can read NSE prices and
+option chains through Kite Connect instead. Read-only: no order is ever sent.
+
+- **Cost.** Market data needs the paid **Kite Connect** plan, ₹500 a month per API key; the free Personal
+  plan has no live or historical market data ([Zerodha's Kite Connect FAQ](https://support.zerodha.com/category/trading-and-markets/general-kite/kite-api/articles/kite-connect-api-faqs),
+  checked 2026-12-20).
+- **Set-up** (Settings & data → Zerodha): create a Kite Connect app at developers.kite.trade, set its
+  redirect URL to `http://127.0.0.1:8000/api/broker/zerodha/callback`, paste the API key and secret, and
+  choose *Zerodha* as the NSE data source. The key, the secret and the day's access token are stored in the
+  **macOS Keychain** (service "Trade Intelligence AI"), never in files, settings or logs, and no endpoint
+  returns them. **Remove** deletes all three.
+- **Daily login.** Zerodha ends every session at 6 AM IST. **Log in to Zerodha** opens Zerodha's own login
+  page in your browser; after you log in, Zerodha sends the app a one-time code on 127.0.0.1, which it
+  exchanges for the day's token. The app only accepts a login it started in the last 10 minutes.
+  **Test connection** checks the session and that the key has market data.
+- **What changes.** NSE 5-minute, hourly and daily bars come from Zerodha's historical candles; NSE option
+  chains are real (bid/ask from market depth, OI, volume; implied volatility solved from the price; the
+  two nearest expiries plus the first a week and a month out, strikes within ±7% of spot), and the lot size
+  is taken from Zerodha's contract list. US data still comes from Yahoo.
+- **Fallback.** Without a valid session (not logged in, expired, revoked), NSE data comes from Yahoo, the
+  banner says so, and one alert a day asks you to log in.
 
 ### Costs
 
@@ -283,15 +308,18 @@ in the macOS Keychain, not in files or code.
 
 See [docs/V2_PLAN.md](docs/V2_PLAN.md) for what is planned next.
 
-- **Real-data mode is delayed.** Yahoo's free data arrives late and is sometimes incomplete. Signals are for
-  paper trading and learning, not for placing orders at the quoted prices.
+- **Real-data mode is delayed** unless Zerodha is connected for NSE. Yahoo's free data arrives late and is
+  sometimes incomplete. Signals are for paper trading and learning, not for placing orders at the quoted
+  prices.
+- **Zerodha data is polled, not streamed.** The app reads Kite's 5-minute candles each minute, which is
+  enough for 5-minute strategies; a WebSocket stream is not used.
 - **Simulated market.** The price generator is a regime-switching random walk. Strategies cannot have a
   real edge on it, and win rates of 30–40% at 2:1 reward/risk are what you should expect. Use it to check
   the mechanics, not to judge a strategy.
 - **No strategy has passed the research gates** (see [Research results](#research-results)). Treat every
   signal as an illustration, not advice.
-- **NSE options are modelled.** NSE chains (and all chains in the simulated market) are priced with
-  Black-Scholes from a volatility smile, and the OI is made up. Use them for learning the structure only.
+- **NSE options are modelled without Zerodha.** Then NSE chains (and all chains in the simulated market) are
+  priced with Black-Scholes from a volatility smile, and the OI is made up.
 - **Contract details are approximate.** Lot sizes (NIFTY 75, BANKNIFTY 35, …), expiry weekdays and the cost
   model (see [Costs](#costs)) are simplified. Check them against the current exchange circulars before
   relying on any number.
@@ -300,5 +328,4 @@ See [docs/V2_PLAN.md](docs/V2_PLAN.md) for what is planned next.
   skips bars (the quality report shows where).
 - **Explanations are templates.** No LLM is called. An optional LLM could later rewrite the same facts;
   it would never pick the trades.
-- **No broker.** No orders are ever sent. A broker data feed for India (real-time NSE data and option
-  chains) is the planned next step; the provider interface is ready for it.
+- **No orders.** The Zerodha connection is read-only; no module places, modifies or cancels orders.

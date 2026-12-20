@@ -10,6 +10,21 @@ import pytest
 from tia import config
 
 
+@pytest.fixture(autouse=True)
+def memory_secrets(monkeypatch) -> Iterator[object]:
+    """Every test gets an in-memory secret store: tests never read or write the real Keychain."""
+    from tia import secrets
+    from tia.services import broker
+
+    store = secrets.MemoryStore()
+    monkeypatch.setattr(secrets, "_store", store)
+    broker.set_transport(None)
+    monkeypatch.setattr(broker, "_pending", None)
+    monkeypatch.setattr(broker, "last_error", None)
+    yield store
+    broker.set_transport(None)
+
+
 @pytest.fixture()
 def data_dir(tmp_path, monkeypatch) -> Iterator[str]:
     from tia import market_calendar

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import html
 import threading
+import webbrowser
 from datetime import date, datetime
 from typing import Any
 
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
@@ -21,6 +24,8 @@ from tia.api.schemas import (
     SignalAction,
     StrategyUpdate,
     WatchlistUpdate,
+    ZerodhaCredentials,
+    ZerodhaLogin,
 )
 from tia.catalog import spec_for
 from tia.config import Settings, load_settings, save_settings
@@ -42,8 +47,9 @@ from tia.models import (
     TradeEvent,
 )
 from tia.models import Strategy as StrategyRow
+from tia.providers.kite import KiteError
 from tia.research import study
-from tia.services import ingestion, market_data, paper, pipeline
+from tia.services import broker, ingestion, market_data, paper, pipeline
 from tia.services.backtest import run_backtest
 from tia.services.common import load_bars
 from tia.services.options_service import latest_chain
@@ -685,3 +691,64 @@ def ingestion_runs(limit: int = 50, db: Session = Depends(get_db)) -> list[dict[
         for r in db.scalars(q)
     ]
 
+
+
+# -- broker data (Zerodha Kite Connect, read-only) -----------------------------------------------------
+# Credentials go to the macOS Keychain and are never returned by any endpoint.
+@router.get("/broker/zerodha")
+def zerodha_status() -> dict[str, Any]:
+    return broker.status()
+
+
+@router.put("/broker/zerodha/credentials")
+def zerodha_credentials(body: ZerodhaCredentials) -> dict[str, Any]:
+    try:
+        broker.set_credentials(body.api_key.strip(), body.api_secret.strip())
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return broker.status()
+
+
+@router.delete("/broker/zerodha")
+def zerodha_remove() -> dict[str, Any]:
+    broker.clear()
+    return broker.status()
+
+
+@router.post("/broker/zerodha/login")
+def zerodha_login(body: ZerodhaLogin) -> dict[str, Any]:
+    try:
+        url = broker.start_login()
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if body.open_browser:
+        webbrowser.open(url)  # Zerodha's own login page, in the user's browser
+    return {"login_url": url}
+
+
+def _page(title: str, text: str, ok: bool) -> HTMLResponse:
+    color = "#22b59a" if ok else "#ef5b5b"
+    return HTMLResponse(
+        f"<!doctype html><meta charset=utf-8><title>{html.escape(title)}</title>"
+        "<body style='font:15px -apple-system,sans-serif;background:#0a0d12;color:#dfe6ee;padding:48px'>"
+        f"<h2 style='color:{color}'>{html.escape(title)}</h2><p>{html.escape(text)}</p>"
+        "<p style='color:#8592a3'>You can close this tab and return to Trade Intelligence AI.</p></body>",
+        status_code=200 if ok else 400,
+    )
+
+
+@router.get("/broker/zerodha/callback", response_class=HTMLResponse)
+def zerodha_callback(request_token: str = "", status: str = "", state: str | None = None) -> HTMLResponse:
+    """Kite redirects here after the user logs in on Zerodha's site."""
+    if status != "success" or not request_token:
+        return _page("Zerodha login not completed", "Zerodha did not confirm the login. Try again from Settings.", False)
+    try:
+        user = broker.complete_login(request_token, state)
+    except (ValueError, KiteError) as e:
+        return _page("Zerodha login failed", str(e), False)
+    return _page("Logged in to Zerodha", f"Account {user}: NSE data will come from Zerodha until 6 AM IST tomorrow.", True)
+
+
+@router.post("/broker/zerodha/test")
+def zerodha_test() -> dict[str, Any]:
+    return broker.test_connection()
