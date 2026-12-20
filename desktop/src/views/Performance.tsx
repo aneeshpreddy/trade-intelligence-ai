@@ -5,7 +5,7 @@ import { Chip, Empty, Panel } from "../components/ui";
 import { money, num, pnlClass, strategyName } from "../format";
 import { usePoll } from "../hooks";
 
-export function Performance({ tick }: { tick: string | null }) {
+export function Performance({ tick, live }: { tick: string | null; live: boolean }) {
   const perf = usePoll<Perf>(() => get("/performance"), 20000, [tick]);
   const [shown, setShown] = useState<PerfRun | BacktestResult | null>(null);
 
@@ -18,8 +18,12 @@ export function Performance({ tick }: { tick: string | null }) {
         <span className="muted">Paper results and backtests. Anything computed on simulated data is tentative.</span>
       </div>
       <div className="cards">
-        {perf.data?.paper.map((p) => (
-          <Panel key={p.currency} title={`Paper account · ${p.currency}`} actions={<Chip kind="sim">SIMULATED</Chip>}>
+        {[...(perf.data?.paper ?? [])].sort((a, b) => Number((b.data === "REAL") === live) - Number((a.data === "REAL") === live)).map((p) => (
+          <Panel
+            key={`${p.data}-${p.currency}`}
+            title={`Paper account · ${p.currency}${p.data === "REAL" ? " · real data" : ""}`}
+            actions={p.data === "REAL" ? <Chip kind="up">REAL DATA</Chip> : <Chip kind="sim">SIMULATED</Chip>}
+          >
             <div className="stats" style={{ marginBottom: 10 }}>
               <div className="stat"><div className="label">Equity</div><div className="value">{money(p.equity, p.currency, 0)}</div></div>
               <div className="stat"><div className="label">Net P&amp;L</div><div className={`value ${pnlClass(p.net_pnl)}`}>{money(p.net_pnl, p.currency, 0)}</div></div>

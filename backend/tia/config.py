@@ -11,6 +11,7 @@ import json
 import os
 import threading
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -41,6 +42,8 @@ class AlertSettings(BaseModel):
     notify_trades: bool = True
     sound: bool = True
     min_score: float = Field(55, ge=0, le=100, description="Only notify for signals at or above this score")
+    notify_unproven: bool = Field(
+        False, description="On real data, also notify for strategies that have not passed research (labelled unproven)")
 
 
 class SimulationSettings(BaseModel):
@@ -50,17 +53,48 @@ class SimulationSettings(BaseModel):
     options_every_n_bars: int = Field(6, ge=1, le=100, description="Options chain snapshot frequency")
 
 
+class LiveSettings(BaseModel):
+    """Real-data mode: polling Yahoo on the wall clock."""
+
+    poll_seconds: float = Field(60, ge=15, le=600, description="Seconds between polls while a market is open")
+    idle_poll_seconds: float = Field(600, ge=60, le=3600, description="Seconds between polls while markets are closed")
+    stale_bars: int = Field(2, ge=1, le=12, description="A bar this many bars late is stale: no alerts for its signals")
+    daily_delay_min: float = Field(10, ge=1, le=120, description="Minutes after the close before daily bars are read")
+    catchup_max_bars: int = Field(100, ge=10, le=2000, description="Longer gaps are filled in bulk, without signals")
+
+
+class IndiaCharges(BaseModel):
+    """Statutory charges on NSE trades, in % of traded value. Checked 2026-12-20: the 2026 budget raised STT
+    on futures sales from 0.02% to 0.05% (from April 2026). Verify against your broker's contract note."""
+
+    futures_stt_sell_pct: float = 0.05
+    intraday_stt_sell_pct: float = 0.025
+    delivery_stt_pct: float = 0.1  # on both the buy and the sell
+    futures_txn_pct: float = 0.00173  # NSE transaction charge
+    cash_txn_pct: float = 0.00297
+    sebi_pct: float = 0.0001  # ₹10 per crore
+    futures_stamp_buy_pct: float = 0.002
+    intraday_stamp_buy_pct: float = 0.003
+    delivery_stamp_buy_pct: float = 0.015
+    gst_pct: float = 18.0  # on brokerage + transaction + SEBI charges
+
+
 class FeeSettings(BaseModel):
-    """Approximate costs per market. Real brokerage/taxes vary; these are deliberately simple."""
+    """Costs per market. India: flat brokerage per order plus the itemised charges by vehicle (futures, intraday
+    or delivery shares). `in_bps_turnover` is the older bundled rate, used for research, backtests and trades
+    recorded before vehicles existed. US: commission-free brokers; regulatory fees are a fraction of a bp."""
 
     in_flat_per_order: float = 20.0  # INR brokerage per executed order
     in_bps_turnover: float = 2.0  # STT, exchange, GST, stamp duty bundled (approx. for index futures), bps
     us_flat_per_order: float = 0.0
     us_bps_turnover: float = 0.5
     slippage_bps: float = 2.0
+    india: IndiaCharges = Field(default_factory=IndiaCharges)
 
 
 class Settings(BaseModel):
+    data_mode: Literal["SIMULATED", "LIVE"] = Field(
+        "SIMULATED", description="SIMULATED: practice market on a fast clock. LIVE: real delayed data from Yahoo")
     watchlist: list[str] = Field(
         default_factory=lambda: ["NSE:NIFTY", "NSE:BANKNIFTY", "NSE:RELIANCE", "NYSE:SPY", "NASDAQ:QQQ", "NASDAQ:AAPL"]
     )
@@ -70,6 +104,7 @@ class Settings(BaseModel):
     risk: RiskSettings = Field(default_factory=RiskSettings)
     alerts: AlertSettings = Field(default_factory=AlertSettings)
     simulation: SimulationSettings = Field(default_factory=SimulationSettings)
+    live: LiveSettings = Field(default_factory=LiveSettings)
     fees: FeeSettings = Field(default_factory=FeeSettings)
     risk_free_rate_in: float = 0.065
     risk_free_rate_us: float = 0.045

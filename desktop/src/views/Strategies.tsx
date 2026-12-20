@@ -44,7 +44,7 @@ function StrategyCard({ s, onSaved }: { s: StrategyInfo; onSaved: () => void }) 
           : <Chip kind="sim">RESEARCH ONLY</Chip>}</>}
       actions={s.paper_ready
         ? <button className={`btn small ${s.enabled ? "" : "primary"}`} onClick={() => save({ enabled: !s.enabled })}>{s.enabled ? "Disable" : "Enable"}</button>
-        : <span className="faint" title="Its trailing-stop and exit-condition rules need the paper engine of V2 Stage C">Live signals after Stage C</span>}
+        : <span className="faint">Research only</span>}
     >
       <p className="muted" style={{ marginTop: 0, maxWidth: 900 }}>{s.description}</p>
       <p className="faint" style={{ marginTop: -4 }}>

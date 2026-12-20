@@ -13,8 +13,9 @@ export function Dashboard(props: {
   onSelect: (id: number) => void;
   onOpenSignal: (id: number) => void;
   tick: string | null;
+  live: boolean;
 }) {
-  const { watch, selected, onSelect, onOpenSignal, tick } = props;
+  const { watch, selected, onSelect, onOpenSignal, tick, live } = props;
   const [tf, setTf] = useState<Timeframe>("5m");
   const [ov, setOv] = useState<Overlays>({ ema: true, vwap: true, bb: false, patterns: true });
   const inst = watch?.find((w) => w.id === selected) ?? watch?.[0] ?? null;
@@ -23,7 +24,7 @@ export function Dashboard(props: {
   // refetch when the feed ticks (sim_time changes) or the selection changes
   const chart = usePoll<ChartData | null>(() => (instId ? get(`/instruments/${instId}/chart?timeframe=${tf}&limit=600`) : Promise.resolve(null)), 15000, [instId, tf, tick]);
   const analysis = usePoll<Analysis | null>(() => (instId ? get(`/instruments/${instId}/analysis?timeframe=${tf === "1d" ? "1d" : "5m"}`) : Promise.resolve(null)), 15000, [instId, tf, tick]);
-  const signals = usePoll<Signal[]>(() => get("/signals?limit=25"), 15000, [tick]);
+  const signals = usePoll<Signal[]>(() => get(`/signals?limit=25&data=${live ? "real" : "simulated"}`), 15000, [tick, live]);
 
   const last = chart.data?.bars.at(-1);
   const ovMemo = useMemo(() => ov, [ov]);
@@ -98,7 +99,9 @@ export function Dashboard(props: {
       <div className="col" style={{ overflow: "auto" }}>
         <AnalysisPanel a={analysis.data ?? null} currency={inst?.currency ?? "INR"} />
         <Panel title="Latest signals" flush>
-          {signals.data?.length === 0 && <Empty>No signals yet. Strategies run on every new 5m bar.</Empty>}
+          {signals.data?.length === 0 && <Empty>{live
+            ? "No real-data signals yet. Intraday strategies run on each new 5m bar while a market is open; daily ones after the close."
+            : "No signals yet. Strategies run on every new 5m bar."}</Empty>}
           {signals.data?.slice(0, 12).map((s) => (
             <div key={s.id} className="sig-card" onClick={() => onOpenSignal(s.id)}>
               <div className="top">

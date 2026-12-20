@@ -26,6 +26,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy import false as sa_false
 from sqlalchemy import true as sa_true
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -240,7 +241,7 @@ class Signal(Base):
     direction: Mapped[str] = mapped_column(String(5))
     entry_price: Mapped[Decimal] = mapped_column(Money)
     stop_loss: Mapped[Decimal] = mapped_column(Money)
-    target_price: Mapped[Decimal] = mapped_column(Money)
+    target_price: Mapped[Decimal | None] = mapped_column(Money, nullable=True)  # None: exits managed by rules
     suggested_qty: Mapped[int] = mapped_column(Integer, default=0)
     risk_amount: Mapped[Decimal] = mapped_column(Money, default=Decimal(0))
     score: Mapped[float] = mapped_column(Float)
@@ -251,6 +252,11 @@ class Signal(Base):
     status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     valid_until: Mapped[datetime] = mapped_column(UTCDateTime)
     source: Mapped[str] = mapped_column(String(12))
+    params: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)  # strategy parameters used
+    exit_policy: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    proven: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())  # passed research
+    vehicle: Mapped[str | None] = mapped_column(String(16), nullable=True)  # FUTURES / CASH_INTRADAY / ... (sized)
+    vehicles: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)  # sizing per vehicle
     acknowledged: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
@@ -290,8 +296,14 @@ class PaperTrade(Base):
     entry_price: Mapped[Decimal] = mapped_column(Money)
     exit_price: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
     quantity: Mapped[int] = mapped_column(Integer)
-    stop_loss: Mapped[Decimal] = mapped_column(Money)
-    target: Mapped[Decimal] = mapped_column(Money)
+    stop_loss: Mapped[Decimal] = mapped_column(Money)  # current stop (a trailing stop moves it)
+    initial_stop: Mapped[Decimal | None] = mapped_column(Money, nullable=True)  # the planned risk; None: = stop_loss
+    target: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    timeframe: Mapped[str | None] = mapped_column(String(4), nullable=True)  # of the signal; 1d trades are held overnight
+    exit_policy: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    bars_held: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # closes of `timeframe` since entry
+    pending_exit: Mapped[str | None] = mapped_column(String(12), nullable=True)  # exit at the next bar's open
+    vehicle: Mapped[str | None] = mapped_column(String(16), nullable=True)  # None: the bundled cost model
     gross_pnl: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
     fees: Mapped[Decimal] = mapped_column(Money, default=Decimal(0))
     net_pnl: Mapped[Decimal | None] = mapped_column(Money, nullable=True)

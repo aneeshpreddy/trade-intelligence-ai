@@ -1,7 +1,8 @@
 # V2 plan — real data, tested strategies, live signals
 
-Status: **Stages A and B done** (2026-12-20): real data, then the research module, with every candidate
-tested. **No strategy passed the gates** (§4.1). Next: Stage C. Covers what V1 cannot do: real market data, strategies with evidence
+Status (2026-12-20): **Stages A and B done**: real data, then the research module, with every candidate
+tested. **No strategy passed the gates** (§4.1). **Stage C built**: real-data mode, tested offline and
+against Yahoo on a closed-market day; its first full trading day is still to come (§5). Covers what V1 cannot do: real market data, strategies with evidence
 behind them, and live alerts. Orders stay manual: the app tells you about a setup; you decide and place
 it in your broker's app.
 
@@ -160,7 +161,7 @@ reproduced.
 |---|---|---|
 | **A. Real data** ✅ | YahooProvider, backfill and archive, data-quality checks, LIVE instruments, volume fallback, learned exchange closures, US early closes. Tests run offline against a fake Yahoo. | Done: 102k real bars for the watchlist; quality report in Settings and `tia quality`. |
 | **B. Research and strategies** ✅ | Shared simulation engine with exit policies (trailing stop, exit condition, time limit), strategies declare their timeframes, candidates 1–3, research module, `research_runs`, Research tab and `tia research`. | Done: report cards for all six strategy/timeframe pairs; none passes (§4.1). |
-| **C. Live mode** | Data-mode switch, wall-clock live loop, freshness monitor, live alerts for approved strategies, exit policies in the paper engine (so candidates 1–2 can paper-trade), sizing and cost model by vehicle, real US option chains, sleep/wake catch-up. | The app runs a full trading day on live data, paper-trades approved signals, and alerts you. |
+| **C. Live mode** (built) | Data-mode switch, wall-clock live loop, freshness monitor, live alerts for approved strategies, exit policies in the paper engine (so candidates 1–2 can paper-trade), sizing and cost model by vehicle, real US option chains, sleep/wake catch-up. | Built and tested (109 tests; real Yahoo poll, real SPY chain). Still to check: a full trading day on live data. Since no strategy is approved, live signals are all *unproven* and notify only if you opt in. |
 | **D. Broker data (later, needs your account)** | Streaming prices from your broker (Upstox, Angel One, Zerodha Kite, Dhan or Fyers), real NSE option chains, keys in the Keychain. | Live NSE data no longer depends on Yahoo. |
 
 Out of scope: automatic real-order placement (needs SEBI's retail algo framework via a broker, and a long
@@ -168,6 +169,25 @@ clean paper record first).
 
 After Stage C, run it in paper mode on live data for 2–3 months and compare with the backtests before
 putting money behind any signal.
+
+### Stage C as built
+
+- `data_mode` in settings: `SIMULATED` or `LIVE`. The feed engine prepares the mode on switch (LIVE:
+  activates the watchlist's LIVE instruments and fetches missing history) and wakes early when it changes.
+- `services/bar_pipeline.py`: the per-bar steps shared by both modes (store, paper fills/exits, analysis,
+  lifecycle, exit rules at the close, strategies, auto paper-trade) and the daily step.
+- `services/live.py`: the wall-clock poll. Per instrument a progress marker (`live_5m_done:<id>`) records the
+  last processed 5-minute bar; late bars (more than `live.stale_bars` bars after they ended) are processed
+  but their signals are stored as missed; gaps above `live.catchup_max_bars` are filled in bulk. The daily
+  step runs `live.daily_delay_min` after each close (`daily_done:<id>`). Freshness per market feeds the banner.
+- Paper engine: trailing stops, exit conditions and time limits from the strategy's `ExitPolicy`, stored on
+  the signal and the trade (migration `0004_live_exits`); exits decided at a close fill at the next open;
+  daily trades are not squared off.
+- Sizing by vehicle (futures, intraday or delivery shares, US shares) with itemised India charges, checked
+  2026-12-20 (STT on futures sales 0.05% after the 2026 budget). Research keeps the bundled 2 bps per side.
+- Simulated and real data have separate paper accounts, limits, performance rows and list filters.
+- Real US option chains from Yahoo (`providers/yahoo_options.py`) every 15 minutes in session; NSE chains
+  stay modelled around the real spot.
 
 ## 6. Risks and limits
 

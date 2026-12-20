@@ -29,6 +29,7 @@ def explain_signal(
     htf_trend: str | None,
     options_idea: dict[str, Any] | None,
     est_costs: float | None = None,
+    size_text: str | None = None,
 ) -> str:
     c = inst.currency
     if cand.target is not None:
@@ -44,6 +45,7 @@ def explain_signal(
     if risk.ok:
         unit = "lots" if inst.market == "IN" else "shares"
         size = f"{risk.lots} {unit} ({risk.qty} qty)" if inst.market == "IN" else f"{risk.qty} {unit}"
+        size = size_text or size
         lines.append(
             f"Size: {size}, risking {fmt_money(risk.risk_amount, c)} ({risk.risk_pct:.2f}% of paper equity)."
         )

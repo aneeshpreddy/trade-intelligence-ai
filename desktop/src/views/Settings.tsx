@@ -47,6 +47,42 @@ export function Settings({ onSaved }: { onSaved: () => void }) {
         <button className="btn primary" disabled={!dirty} onClick={save}>Save settings</button>
       </div>
       <div style={{ display: "grid", gap: 12 }}>
+        <Panel title="Data mode" actions={s.data_mode === "LIVE" ? <Chip kind="up">REAL DATA</Chip> : <Chip kind="sim">SIMULATED</Chip>}>
+          <div className="mode-pick">
+            <label className={`mode-card ${s.data_mode === "SIMULATED" ? "on" : ""}`}>
+              <input type="radio" name="mode" checked={s.data_mode === "SIMULATED"} onChange={() => set("data_mode", "SIMULATED")} />
+              <div>
+                <b>Simulated practice market</b>
+                <p className="muted">Generated prices on a fast clock. Good for learning the app; results say nothing about real markets.</p>
+              </div>
+            </label>
+            <label className={`mode-card ${s.data_mode === "LIVE" ? "on" : ""}`}>
+              <input type="radio" name="mode" checked={s.data_mode === "LIVE"} onChange={() => set("data_mode", "LIVE")} />
+              <div>
+                <b>Real market data (Yahoo, delayed)</b>
+                <p className="muted">
+                  Polls 5-minute bars for the watchlist while NSE and NYSE are open; daily strategies run after the close. Yahoo's
+                  data is delayed and sometimes arrives late, so signals do too: use them for paper trading and
+                  learning, not for placing orders. Real US option chains; NSE chains stay modelled.
+                </p>
+              </div>
+            </label>
+          </div>
+          {s.data_mode === "LIVE" && (
+            <div className="form-grid" style={{ marginTop: 10 }}>
+              {numField("Poll every (seconds)", s.live.poll_seconds, (v) => set("live", { ...s.live, poll_seconds: v }), "While a market is open (15–600)")}
+              {numField("Poll when closed (seconds)", s.live.idle_poll_seconds, (v) => set("live", { ...s.live, idle_poll_seconds: v }), "60–3600")}
+              {numField("Stale after (bars late)", s.live.stale_bars, (v) => set("live", { ...s.live, stale_bars: v }), "Signals from later bars are stored as missed, no alert", "1")}
+              {numField("Daily run delay (minutes)", s.live.daily_delay_min, (v) => set("live", { ...s.live, daily_delay_min: v }), "After the close, before daily bars are read")}
+              {numField("Bulk catch-up above (bars)", s.live.catchup_max_bars, (v) => set("live", { ...s.live, catchup_max_bars: v }), "Longer gaps are filled without signals", "1")}
+            </div>
+          )}
+          <p className="faint" style={{ marginBottom: 0 }}>
+            Simulated and real-data signals, trades and results are kept apart. Switching takes effect on save; the first switch to
+            real data fetches history for the watchlist, which can take a minute.
+          </p>
+        </Panel>
+
         <Panel title="Watchlist">
           <div className="form-grid">
             {catalog.data?.map((i) => (
@@ -60,7 +96,11 @@ export function Settings({ onSaved }: { onSaved: () => void }) {
               </label>
             ))}
           </div>
-          <p className="faint" style={{ marginBottom: 0 }}>New instruments get simulated history generated in the background on save.</p>
+          <p className="faint" style={{ marginBottom: 0 }}>
+            {s.data_mode === "LIVE"
+              ? "New instruments get their real history fetched on the next poll after save."
+              : "New instruments get simulated history generated in the background on save."}
+          </p>
         </Panel>
 
         <Panel title="Risk limits (paper account)">
@@ -88,6 +128,10 @@ export function Settings({ onSaved }: { onSaved: () => void }) {
             <label className="check"><input type="checkbox" checked={s.alerts.notify_trades} onChange={(e) => set("alerts", { ...s.alerts, notify_trades: e.target.checked })} /> Notify on paper fills and exits</label>
             <label className="check"><input type="checkbox" checked={s.alerts.sound} onChange={(e) => set("alerts", { ...s.alerts, sound: e.target.checked })} /> Sound</label>
             {numField("Minimum score to notify", s.alerts.min_score, (v) => set("alerts", { ...s.alerts, min_score: v }))}
+            <label className="check" title="A strategy is proven when its latest study on real data passed every research gate with the same parameters">
+              <input type="checkbox" checked={s.alerts.notify_unproven} onChange={(e) => set("alerts", { ...s.alerts, notify_unproven: e.target.checked })} />
+              On real data, also notify for unproven strategies
+            </label>
           </div>
           <div className="actions">
             <button className="btn" onClick={async () => { await ensurePermission(); notify("Trade Intelligence AI", "Notifications are working."); }}>Send test notification</button>
@@ -103,7 +147,7 @@ export function Settings({ onSaved }: { onSaved: () => void }) {
           </div>
         </Panel>
 
-        <Panel title="Costs (approximate)">
+        <Panel title="Costs (approximate)" actions={<span className="faint">India futures and cash trades use itemised charges (STT 0.05% on futures sales, checked Dec 2026)</span>}>
           <div className="form-grid">
             {numField("India: flat ₹ per order", s.fees.in_flat_per_order, (v) => set("fees", { ...s.fees, in_flat_per_order: v }))}
             {numField("India: bps of turnover", s.fees.in_bps_turnover, (v) => set("fees", { ...s.fees, in_bps_turnover: v }), "STT, exchange, GST, stamp duty")}

@@ -16,8 +16,10 @@ or a strategy. The [README](../README.md) covers how to run, test and build the 
 ┌──────────────── FastAPI on 127.0.0.1:8000 (backend/tia/) ────────────┐
 │  api/routes.py  →  services/*  →  models.py (SQLAlchemy)  →  SQLite  │
 │                         ▲                                            │
-│  FeedEngine (services/feed.py): background task, one simulated       │
-│  5-minute bar per tick → ingest → analyze → signals → paper fills    │
+│  FeedEngine (services/feed.py): background task. SIMULATED: one      │
+│  simulated 5m bar per tick; LIVE: poll Yahoo (services/live.py).     │
+│  Each bar → services/bar_pipeline.py: store → paper → analyze →      │
+│  lifecycle → exit rules → strategies                                 │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -107,6 +109,49 @@ directly.
 `services/backtest.py` is a thin layer over the same engine: currency sizing, fees in money, the score of
 each trade, and the existing output format.
 
+### Real-data mode (V2 Stage C)
+
+`settings.data_mode` picks the feed. `FeedEngine.tick()` calls `sim_tick` (the simulation clock above) or
+`live_tick`, and both hand each new 5-minute bar to `bar_pipeline.process_5m_bar`, so the two modes share
+every step after ingestion. The run loop polls every `live.poll_seconds` while a market is open (or opened
+in the last 30 minutes) and every `live.idle_poll_seconds` otherwise; a mode switch wakes it early and
+re-runs `prepare_mode`.
+
+`LiveFeed.poll(now)` (`services/live.py`), per active LIVE instrument:
+
+1. **Progress.** The state key `live_5m_done:<id>` holds the last processed bar. If the newest bar that should
+   exist (`market_calendar.latest_complete_bar`, with the provider's grace period) is not newer, nothing is
+   fetched.
+2. **Fetch** the bars since the marker (network outside the write lock).
+3. **Process.** Up to `live.catchup_max_bars` new bars go one by one through `process_5m_bar`. A bar whose
+   end is more than `live.stale_bars` bars (plus the grace period) in the past is *late*: it is processed in
+   full, but its signals are stored EXPIRED with `status_reason = "missed: …"` and raise no alert. Longer
+   gaps go through `_catch_up`: bars stored, paper fills and lifecycle applied, analysis once, no strategies.
+4. **Daily step.** After the session's intraday bars are in and `live.daily_delay_min` minutes after the
+   close, the 1d and 1h windows are synced and `bar_pipeline.daily_step` runs: daily analysis, exit rules of
+   daily trades at each new daily close, then the daily strategies on the latest bar (`daily_done:<id>`).
+5. **Options.** US: the real chain from `providers/yahoo_options.py` every 15 minutes in session (or once if
+   none is stored), Greeks from Yahoo's implied volatility; NSE: a modelled chain around the real spot.
+6. **Freshness** per market (session open, newest expected bar, oldest newest-bar across instruments,
+   missing bars, stale) goes into `/api/status` → `feed.live`; the feed state becomes STALE while any market
+   is late.
+
+An error on one instrument is logged and recorded; the poll fails (and the loop backs off) only when every
+instrument fails.
+
+**Exit rules in the paper engine.** A signal stores its strategy's `ExitPolicy` and parameters; the paper
+trade copies the policy, the timeframe, the initial stop and the sizing vehicle. `paper.process_bar` fills a
+`pending_exit` at the open, then checks the stop and the target (none when the policy has no target), then
+squares off intraday trades at session end (never trades of the 1d timeframe). `paper.on_bar_close`, called
+when a bar of the trade's timeframe closes, counts `bars_held`, moves a trailing stop (`STOP_MOVED`),
+evaluates the strategy's exit condition with the signal's own parameters and the time limit, and schedules
+an exit for the next open (`EXIT_SCHEDULED`).
+
+**Separate accounts.** `PaperTrade.source` and `Signal.source` say which data they came from. The daily loss
+limit, the open-position limit, `/api/performance` paper cards, the paper rows of `strategy_performance`
+(`is_tentative` = simulated) and the `data=simulated|real` filter of `/api/signals` and `/api/trades` all
+keep the two apart.
+
 ## 3. Database tables
 
 All timestamps are stored in **UTC**. A bar's `ts` is its **start** time. Prices use the `Money`
@@ -119,18 +164,18 @@ column type (see §6).
 | `technical_indicators` | EMA 9/20/50/200, RSI 14, MACD 12/26/9, ATR 14, ADX 14 (+DI/−DI), Bollinger 20/2, session VWAP, 20-bar volume SMA. `calc_version` records which formula produced each row. |
 | `candlestick_patterns` | 17 patterns (engulfing, hammer, shooting star, morning/evening star, …) with direction, strength 0–100, and `confirmed`, which is set from the next bar. |
 | `market_state` | Per-bar trend state (BULLISH / BEARISH / SIDEWAYS) with a trend score, momentum state and score, and volatility regime, used by the strategies, the scoring and the UI. |
-| `option_contracts` | Option contracts per underlying, expiry, strike and type. |
+| `option_contracts` | Option contracts per underlying, expiry, strike and type; `is_simulated` is false for real (Yahoo) contracts. |
 | `options_snapshot` | Time series of price, IV, OI, volume and Greeks per contract. Snapshots are pruned at session end so the database stays small. |
 | `strategies` | Registered strategies with their current parameters, version and enabled flag. |
-| `signals` | One trade idea: direction, entry/stop/target, score with a per-factor breakdown, suggested quantity, risk amount, explanation, options idea, status and reason, `valid_until`, and the strategy version that produced it. |
+| `signals` | One trade idea: direction, entry/stop/target, score with a per-factor breakdown, suggested quantity, risk amount, explanation, options idea, status and reason, `valid_until`, and the strategy version that produced it. Since Stage C also the parameters, the `exit_policy`, `proven`, the chosen sizing `vehicle` and all `vehicles` considered; `target_price` is null when the exit rules manage the exit. |
 | `paper_orders` | Simulated orders created from a signal (PENDING → FILLED / CANCELED / REJECTED). |
-| `paper_trades` | Simulated positions: entry/exit price and time, quantity, fees, gross and net P&L, exit reason (STOP / TARGET / SESSION_END / MANUAL, or END_OF_DATA in backtests). |
+| `paper_trades` | Simulated positions: entry/exit price and time, quantity, fees, gross and net P&L, exit reason (STOP / TARGET / SESSION_END / SIGNAL / TIME / MANUAL, or END_OF_DATA in backtests). Since Stage C also `initial_stop` (R is measured against it while `stop_loss` trails), `timeframe`, `exit_policy`, `bars_held`, `pending_exit` and `vehicle`; `target` may be null. |
 | `trade_events` | Audit log for signals and trades: created, filled, canceled, expired, exited, with a message. |
 | `strategy_performance` | Metrics per strategy version, currency and run type (PAPER or BACKTEST): trades, wins/losses, win rate, net P&L, profit factor, average R, max drawdown, and in `details` the equity curve and results by score bucket. Each backtest is one row, with `is_tentative` set unless the data was HISTORICAL. P&L is never summed across currencies. |
 | `research_runs` | One strategy study: strategy and version, timeframe, verdict (APPROVED / NOT_APPROVED / INSUFFICIENT), the chosen parameters, a `summary` of gates and headline numbers for lists, and the full `report` (per-instrument and per-parameter tables, equity curves, assumptions). |
 | `ingestion_runs` | One row per ingestion or import job: provider, kind, rows inserted/updated, status and error. |
 | `alerts` | UI notifications (new signal, fill, exit, feed problems). The UI reads them incrementally. |
-| `app_state` | Key/value state that has to survive restarts, such as the simulation clock. |
+| `app_state` | Key/value state that has to survive restarts: the simulation clock, the pause flag, and in real-data mode the progress markers `live_5m_done:<id>` and `daily_done:<id>`. |
 
 The schema is defined in `tia/models.py` and versioned with Alembic (`backend/alembic/versions/`). The
 backend applies pending migrations at startup. To change the schema, edit the models, then run
@@ -144,27 +189,29 @@ place. `tests/test_migrations.py` upgrades and downgrades a database that alread
 
 | Module | Responsibility |
 |---|---|
-| `config.py` | Settings (Pydantic) stored as JSON in the data directory: watchlist, risk, fees, alerts, simulation. |
+| `config.py` | Settings (Pydantic) stored as JSON in the data directory: data mode, watchlist, risk, fees (with the itemised India charges), alerts, simulation, live polling. |
 | `types.py`, `db.py` | `Money` / `UTCDateTime` column types; engine set-up (WAL, `busy_timeout`, foreign keys); `session_scope(write=True)` which takes the write lock. |
 | `market_calendar.py` | NSE 09:15–15:30 IST and US 09:30–16:00 ET sessions, holiday rules per year (incl. US 13:00 early closes), user-entered and learned closures, bar start times, next and previous session. |
 | `catalog.py` | The instruments you can add to the watchlist, with lot sizes and simulation parameters. |
-| `providers/` | `MarketDataProvider` interface (`instruments`, `history`, `bars_since`), `SimulatedProvider`, and `YahooProvider` (ticker mapping, normalization, completed bars only; the download function is injectable, so tests run offline). A broker feed implements the same interface. |
+| `providers/` | `MarketDataProvider` interface (`instruments`, `history`, `bars_since`), `SimulatedProvider`, and `YahooProvider` (ticker mapping, normalization, completed bars only; the download function is injectable, so tests run offline), and `yahoo_options.py` (real US option chains: expiry and strike selection, mid or last price). A broker feed implements the same interface. |
 | `analytics/` | Pure functions on DataFrames: `indicators.py`, `patterns.py`, `market_state.py`, and `analyze.py`, which runs all three. They have no database access, so they are easy to test and the backtester reuses them. |
 | `options/` | Black-Scholes price, Greeks and implied volatility; expiry calendars; synthetic chains with a volatility smile. |
-| `strategies/` | `Strategy` base class (timeframes it runs on, research timeframes and grid, `ExitPolicy`), `VectorStrategy` for whole-series rules, the four rule sets, and `registry.py`, which syncs them into the `strategies` table. Strategies with `paper_ready = False` (exits the paper engine cannot manage yet) are research-only. |
+| `strategies/` | `Strategy` base class (timeframes it runs on, research timeframes and grid, `ExitPolicy`), `VectorStrategy` for whole-series rules, the rule sets, and `registry.py`, which syncs them into the `strategies` table. `ExitPolicy` is stored on signals and trades (`to_dict` / `from_dict`). A strategy with `paper_ready = False` would be research-only; all current ones can paper-trade. |
 | `scoring.py` | The 0–100 score (§5). |
-| `risk.py` | Position sizing, fee estimate, portfolio limits. |
+| `risk.py` | Position sizing, sizing per vehicle (`size_vehicles`: futures, intraday or delivery shares, US shares), round-trip costs (`trade_costs`, itemised for India). |
 | `execution.py` | Fill and exit rules shared by paper trading and backtests. |
 | `explain.py` | The written explanation, built from templates. |
 | `services/ingestion.py` | Upserts, aggregation, history seeding, CSV import. |
 | `services/market_data.py` | Real-data sync (incremental or full), closure learning, data-quality report. |
 | `services/pipeline.py` | Runs the analytics and stores the results incrementally. |
-| `services/signals.py` | Signal generation, lifecycle and portfolio checks. |
-| `services/paper.py` | Paper orders and trades. |
+| `services/signals.py` | Signal generation (proven check, vehicles, missed signals), lifecycle and portfolio checks per data kind. |
+| `services/paper.py` | Paper orders and trades; exit rules at bar close (`on_bar_close`). |
+| `services/bar_pipeline.py` | The per-bar steps both data modes share, and the daily step. |
+| `services/live.py` | `LiveFeed`: real-data bootstrap, the wall-clock poll, late bars, catch-up, daily step timing, option chains, freshness. |
 | `services/options_service.py` | Option snapshots, latest chain with PCR and max pain, spread idea for a signal. |
 | `services/performance.py`, `services/backtest.py` | Metrics, and the single-instrument backtester (on the research engine). |
 | `research/engine.py`, `research/metrics.py`, `research/study.py` | Shared simulation engine; Sharpe, drawdown, random-entry test, deflated Sharpe, buy & hold; the study runner, gates and background job. |
-| `services/feed.py` | `FeedEngine`: the simulation clock and the per-bar loop. |
+| `services/feed.py` | `FeedEngine`: the run loop, the data-mode switch, the simulation clock and the simulated per-bar loop. |
 | `api/` | FastAPI routes under `/api` and request schemas. Interactive docs at `/docs`. |
 
 ## 5. Signals

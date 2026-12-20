@@ -101,6 +101,18 @@ class ExitPolicy:
             parts.append(f"max {self.max_bars} bars")
         return ", ".join(parts)
 
+    def to_dict(self) -> dict[str, Any]:
+        return {"use_target": self.use_target, "trail_atr": self.trail_atr, "exit_on_signal": self.exit_on_signal,
+                "max_bars": self.max_bars}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any] | None) -> ExitPolicy:
+        """None (signals and trades from before exit policies existed): fixed stop and target."""
+        if not d:
+            return cls()
+        return cls(bool(d.get("use_target", True)), d.get("trail_atr"), bool(d.get("exit_on_signal", False)),
+                   d.get("max_bars"))
+
 
 @dataclass(frozen=True)
 class EntrySignal:

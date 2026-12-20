@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { get, post, type Signal } from "../api";
-import { Chip, Empty, Panel, Seg } from "../components/ui";
+import { dataQuery, get, post, type Signal } from "../api";
+import { Chip, DATA_FILTER, DATA_LABELS, Empty, Panel, Seg, defaultDataLabel, type DataLabel } from "../components/ui";
 import { TZ, marketTime, money, num, strategyName, tzLabel } from "../format";
 import { usePoll } from "../hooks";
 
@@ -14,9 +14,12 @@ const STATUS: Record<Filter, string> = {
   All: "",
 };
 
-export function Signals({ openId, setOpenId, tick }: { openId: number | null; setOpenId: (id: number | null) => void; tick: string | null }) {
+export function Signals({ openId, setOpenId, tick, live }: { openId: number | null; setOpenId: (id: number | null) => void; tick: string | null; live: boolean }) {
   const [filter, setFilter] = useState<Filter>("All");
-  const list = usePoll<Signal[]>(() => get(`/signals?limit=300${STATUS[filter] ? `&status=${STATUS[filter]}` : ""}`), 10000, [filter, tick]);
+  const [picked, setData] = useState<DataLabel | null>(null); // null: follow the app's data mode
+  const data = picked ?? defaultDataLabel(live);
+  const list = usePoll<Signal[]>(
+    () => get(`/signals?limit=300${STATUS[filter] ? `&status=${STATUS[filter]}` : ""}${dataQuery(DATA_FILTER[data])}`), 10000, [filter, data, tick]);
   const detail = usePoll<Signal | null>(() => (openId ? get(`/signals/${openId}`) : Promise.resolve(null)), 10000, [openId, tick]);
 
   return (
@@ -25,6 +28,7 @@ export function Signals({ openId, setOpenId, tick }: { openId: number | null; se
         <h1>Signals</h1>
         <span className="muted">Hypothetical until you paper-trade them. Scores rank signals; they are not probabilities.</span>
         <span className="spacer" />
+        <Seg value={data} options={DATA_LABELS} onChange={setData} />
         <Seg value={filter} options={FILTERS} onChange={setFilter} />
       </div>
       <div className="signals-layout">
@@ -43,13 +47,13 @@ export function Signals({ openId, setOpenId, tick }: { openId: number | null; se
                   <td className="num">{marketTime(s.ts, TZ[s.market])} <span className="faint">{tzLabel(TZ[s.market])}</span></td>
                   <td><b>{s.symbol}</b></td>
                   <td><Chip kind={s.direction}>{s.direction}</Chip></td>
-                  <td className="muted">{strategyName(s.strategy_id)}</td>
+                  <td className="muted">{strategyName(s.strategy_id)} {s.source !== "SIMULATED" && !s.proven && <Chip kind="sim">UNPROVEN</Chip>}</td>
                   <td className="num r">{num(s.entry_price)}</td>
                   <td className="num r down">{num(s.stop_loss)}</td>
-                  <td className="num r up">{num(s.target_price)}</td>
+                  <td className={`num r ${s.target_price === null ? "faint" : "up"}`}>{s.target_price === null ? "trailing" : num(s.target_price)}</td>
                   <td className="num r">{s.suggested_qty || "—"}</td>
                   <td className="num r"><b>{s.score.toFixed(0)}</b></td>
-                  <td><Chip kind={s.status}>{s.status}</Chip></td>
+                  <td><Chip kind={s.status}>{s.status_reason?.startsWith("missed:") ? "MISSED" : s.status}</Chip></td>
                 </tr>
               ))}
             </tbody>
@@ -81,7 +85,8 @@ export function SignalDetail({ s, onChange }: { s: Signal; onChange: () => void 
       setBusy(false);
     }
   };
-  const rr = Math.abs(s.target_price - s.entry_price) / Math.abs(s.entry_price - s.stop_loss || 1);
+  const rr = s.target_price === null ? null : Math.abs(s.target_price - s.entry_price) / Math.abs(s.entry_price - s.stop_loss || 1);
+  const real = s.source !== "SIMULATED";
   const factors = Object.entries(s.score_breakdown).filter(([k]) => k !== "facts") as [string, number][];
   const max: Record<string, number> = { trend: 25, momentum: 20, volume: 20, volatility: 15, pattern: 10, higher_tf: 10 };
 
@@ -94,13 +99,16 @@ export function SignalDetail({ s, onChange }: { s: Signal; onChange: () => void 
         <Chip kind={s.direction}>{s.direction}</Chip>
         <b style={{ fontSize: 15 }}>{s.symbol}</b>
         <span className="muted">{s.timeframe} · {marketTime(s.ts, tz)}</span>
-        {s.source === "SIMULATED" && <Chip kind="sim">SIMULATED</Chip>}
+        {real ? <Chip kind="up">REAL DATA</Chip> : <Chip kind="sim">SIMULATED</Chip>}
+        {real && (s.proven
+          ? <Chip kind="up">PROVEN</Chip>
+          : <a href="#research" title="This strategy has not passed the research tests on real data"><Chip kind="sim">UNPROVEN</Chip></a>)}
       </div>
       <div className="levels-grid">
         <div className="level"><div className="label">Entry</div><div className="value">{num(s.entry_price)}</div></div>
         <div className="level"><div className="label">Stop</div><div className="value down">{num(s.stop_loss)}</div></div>
-        <div className="level"><div className="label">Target</div><div className="value up">{num(s.target_price)}</div></div>
-        <div className="level"><div className="label">R:R</div><div className="value">{rr.toFixed(1)}</div></div>
+        <div className="level"><div className="label">Target</div><div className={`value ${s.target_price === null ? "faint" : "up"}`}>{s.target_price === null ? "none" : num(s.target_price)}</div></div>
+        <div className="level"><div className="label">R:R</div><div className="value">{rr === null ? "open" : rr.toFixed(1)}</div></div>
       </div>
       <div className="kv" style={{ marginBottom: 12 }}>
         <span className="k">Suggested size</span><span className="v">{s.suggested_qty ? `${s.suggested_qty} qty` : "—"}</span>
@@ -108,7 +116,34 @@ export function SignalDetail({ s, onChange }: { s: Signal; onChange: () => void 
         <span className="k">Valid until</span><span className="v">{marketTime(s.valid_until, tz)}</span>
         {s.status_reason && (<><span className="k">Status reason</span><span className="v" style={{ whiteSpace: "normal" }}>{s.status_reason}</span></>)}
       </div>
+      <div className="muted" style={{ marginBottom: 10 }}><b>Exit rules:</b> {s.exit_rules}</div>
       <div className="explain">{s.explanation}</div>
+
+      {s.vehicles && s.vehicles.length > 0 && (
+        <>
+          <div className="section-title">How to take it · sizing by instrument</div>
+          <table className="grid compact">
+            <thead><tr><th>Instrument</th><th className="r">Size</th><th className="r">Risk</th><th className="r">Est. costs</th></tr></thead>
+            <tbody>
+              {s.vehicles.map((v) => (
+                <tr key={v.vehicle} className={v.vehicle === s.vehicle ? "selected" : ""}>
+                  <td>{v.label} {v.vehicle === s.vehicle && <Chip kind="ACTIVE">used</Chip>}</td>
+                  {v.ok ? (
+                    <>
+                      <td className="num r">{v.lots !== null ? `${v.lots} lot${v.lots === 1 ? "" : "s"} · ${v.qty}` : v.qty}</td>
+                      <td className="num r" title={`${v.risk_pct.toFixed(2)}% of the paper account`}>{money(v.risk_amount, s.currency, 0)}</td>
+                      <td className="num r">{money(v.est_costs, s.currency, 0)}{v.cost_r !== null ? ` · ${v.cost_r.toFixed(2)}R` : ""}</td>
+                    </>
+                  ) : (
+                    <td colSpan={3} className="faint" style={{ whiteSpace: "normal" }}>does not fit: {v.reason}</td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="faint" style={{ margin: "6px 0 0" }}>Costs: estimated round trip to the stop-to-target yardstick (2R when there is no target), including India's statutory charges.</p>
+        </>
+      )}
 
       <div className="section-title">Score {s.score.toFixed(0)} / 100 · factor breakdown</div>
       <div className="bars">
@@ -123,7 +158,7 @@ export function SignalDetail({ s, onChange }: { s: Signal; onChange: () => void 
 
       {s.options_idea && (
         <>
-          <div className="section-title">Options idea (simulated chain)</div>
+          <div className="section-title">Options idea ({s.options_idea.simulated === false ? "real chain, delayed" : real ? "modelled chain, not market data" : "simulated chain"})</div>
           <div className="kv">
             <span className="k">Structure</span><span className="v">{s.options_idea.structure}</span>
             <span className="k">Legs</span><span className="v">+{s.options_idea.long_strike} / −{s.options_idea.short_strike} {s.options_idea.option_type} · {s.options_idea.expiry}</span>

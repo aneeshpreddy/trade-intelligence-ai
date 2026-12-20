@@ -25,7 +25,7 @@ from tia.api.schemas import (
 from tia.catalog import spec_for
 from tia.config import Settings, load_settings, save_settings
 from tia.db import get_db, session_scope
-from tia.enums import DataSource, SignalStatus, TradeStatus
+from tia.enums import REAL_FEEDS, DataSource, SignalStatus, TradeStatus
 from tia.execution import market_exit
 from tia.models import (
     Alert,
@@ -48,6 +48,7 @@ from tia.services.backtest import run_backtest
 from tia.services.common import load_bars
 from tia.services.options_service import latest_chain
 from tia.services.signals import htf_trend, set_signal_status
+from tia.strategies.base import ExitPolicy
 from tia.strategies.registry import STRATEGIES
 from tia.types import utcnow
 
@@ -93,12 +94,16 @@ def health() -> dict[str, Any]:
 @router.get("/status")
 def status(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
     feed = _feed(request)
+    mode = load_settings().data_mode
+    src = _sources("real" if mode == "LIVE" else "simulated") or []  # counts for the current mode's data
     counts = {
-        "active_signals": db.scalar(select(func.count()).select_from(Signal).where(Signal.status == SignalStatus.ACTIVE)),
-        "open_trades": db.scalar(select(func.count()).select_from(PaperTrade).where(PaperTrade.status == TradeStatus.OPEN)),
+        "active_signals": db.scalar(select(func.count()).select_from(Signal).where(
+            Signal.status == SignalStatus.ACTIVE, Signal.source.in_(src))),
+        "open_trades": db.scalar(select(func.count()).select_from(PaperTrade).where(
+            PaperTrade.status == TradeStatus.OPEN, PaperTrade.source.in_(src))),
         "bars": db.scalar(select(func.count()).select_from(MarketPrice)),
     }
-    return {"feed": feed.status_dict(), "counts": counts, "data_mode": "SIMULATED", "real_orders": False}
+    return {"feed": feed.status_dict(), "counts": counts, "data_mode": mode, "real_orders": False}
 
 
 @router.post("/feed/{action}")
@@ -145,6 +150,9 @@ def _apply_watchlist(request: Request) -> None:
     with session_scope(write=True) as s:
         ingestion.ensure_instruments(s, settings)
     feed = _feed(request)
+    if settings.data_mode == "LIVE":
+        feed.request_setup()  # the next poll activates the new LIVE instruments and fetches their history
+        return
     with session_scope() as s:
         clock = feed.clock(s)
     if clock is not None:
@@ -173,9 +181,12 @@ def put_watchlist(body: WatchlistUpdate, request: Request) -> dict[str, Any]:
 @router.get("/watchlist")
 def watchlist(request: Request, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     feed = _feed(request)
-    clock = feed.clock(db)
-    order = {k: n for n, k in enumerate(load_settings().watchlist)}
-    insts = [i for i in db.scalars(select(Instrument).where(Instrument.is_active.is_(True), Instrument.data_feed == DataSource.SIMULATED))]
+    clock = feed.now(db)
+    settings = load_settings()
+    order = {k: n for n, k in enumerate(settings.watchlist)}
+    mode_feed = DataSource.LIVE if settings.data_mode == "LIVE" else DataSource.SIMULATED
+    insts = [i for i in db.scalars(select(Instrument).where(Instrument.is_active.is_(True), Instrument.data_feed == mode_feed))
+             if i.key in order]
     insts.sort(key=lambda i: order.get(i.key, 999))
     out = []
     for i in insts:
@@ -264,10 +275,10 @@ def chart(inst_id: int, timeframe: str = "5m", limit: int = 600, db: Session = D
         ],
         "overlays": overlays, "oscillators": sub, "patterns": patterns,
         "signals": [{"id": s.id, "time": _sec(s.ts), "direction": s.direction, "status": s.status,
-                     "entry": float(s.entry_price), "stop": float(s.stop_loss), "target": float(s.target_price)} for s in sigs],
+                     "entry": float(s.entry_price), "stop": float(s.stop_loss), "target": _num(s.target_price)} for s in sigs],
         "trades": [{"id": t.id, "direction": t.direction, "status": t.status, "entry_time": _sec(t.entry_time),
                     "entry": float(t.entry_price), "exit_time": _sec(t.exit_time) if t.exit_time else None,
-                    "exit": _num(t.exit_price), "stop": float(t.stop_loss), "target": float(t.target)} for t in trades],
+                    "exit": _num(t.exit_price), "stop": float(t.stop_loss), "target": _num(t.target)} for t in trades],
     }
 
 
@@ -311,18 +322,30 @@ def _signal_dict(s: Signal) -> dict[str, Any]:
         "id": s.id, "instrument_id": s.instrument_id, "symbol": s.instrument.symbol, "key": s.instrument.key,
         "market": s.instrument.market, "currency": s.instrument.currency, "strategy_id": s.strategy_id,
         "strategy_version": s.strategy_version, "timeframe": s.timeframe, "ts": s.ts, "direction": s.direction,
-        "entry_price": float(s.entry_price), "stop_loss": float(s.stop_loss), "target_price": float(s.target_price),
+        "entry_price": float(s.entry_price), "stop_loss": float(s.stop_loss), "target_price": _num(s.target_price),
         "suggested_qty": s.suggested_qty, "risk_amount": float(s.risk_amount), "score": s.score,
         "score_breakdown": s.score_breakdown, "explanation": s.explanation, "options_idea": s.options_idea,
         "status": s.status, "status_reason": s.status_reason, "valid_until": s.valid_until, "source": s.source,
-        "acknowledged": s.acknowledged, "updated_at": s.updated_at,
+        "acknowledged": s.acknowledged, "updated_at": s.updated_at, "proven": s.proven,
+        "exit_rules": ExitPolicy.from_dict(s.exit_policy).describe(), "vehicle": s.vehicle, "vehicles": s.vehicles,
     }
 
 
+def _sources(data: str | None) -> list[str] | None:
+    """`data`: "simulated" or "real" (fetched or imported); None for both."""
+    if data is None:
+        return None
+    if data not in ("simulated", "real"):
+        raise HTTPException(400, "data must be simulated or real")
+    return sorted(REAL_FEEDS) if data == "real" else [DataSource.SIMULATED]
+
+
 @router.get("/signals")
-def list_signals(status: str | None = None, instrument_id: int | None = None, limit: int = 100,
+def list_signals(status: str | None = None, instrument_id: int | None = None, limit: int = 100, data: str | None = None,
                  db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     q = select(Signal).order_by(desc(Signal.ts), desc(Signal.id)).limit(min(limit, 500))
+    if (src := _sources(data)) is not None:
+        q = q.where(Signal.source.in_(src))
     if status:
         q = q.where(Signal.status.in_(status.split(",")))
     if instrument_id:
@@ -383,8 +406,10 @@ def _trade_dict(t: PaperTrade, last_price: float | None = None) -> dict[str, Any
         "market": t.instrument.market, "strategy_id": t.strategy_id, "direction": t.direction, "status": t.status,
         "entry_time": t.entry_time, "exit_time": t.exit_time, "entry_price": float(t.entry_price),
         "exit_price": _num(t.exit_price), "quantity": t.quantity, "stop_loss": float(t.stop_loss),
-        "target": float(t.target), "gross_pnl": _num(t.gross_pnl), "fees": float(t.fees), "net_pnl": _num(t.net_pnl),
-        "exit_reason": t.exit_reason, "currency": t.currency, "source": t.source,
+        "target": _num(t.target), "initial_stop": _num(t.initial_stop), "timeframe": t.timeframe,
+        "exit_rules": ExitPolicy.from_dict(t.exit_policy).describe(), "bars_held": t.bars_held,
+        "pending_exit": t.pending_exit, "gross_pnl": _num(t.gross_pnl), "fees": float(t.fees), "net_pnl": _num(t.net_pnl),
+        "exit_reason": t.exit_reason, "currency": t.currency, "source": t.source, "vehicle": t.vehicle,
     }
     if t.status == TradeStatus.OPEN and last_price is not None:
         sign = 1 if t.direction == "LONG" else -1
@@ -394,8 +419,11 @@ def _trade_dict(t: PaperTrade, last_price: float | None = None) -> dict[str, Any
 
 
 @router.get("/trades")
-def list_trades(status: str | None = None, limit: int = 200, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def list_trades(status: str | None = None, limit: int = 200, data: str | None = None,
+                db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     q = select(PaperTrade).order_by(desc(PaperTrade.entry_time), desc(PaperTrade.id)).limit(min(limit, 1000))
+    if (src := _sources(data)) is not None:
+        q = q.where(PaperTrade.source.in_(src))
     if status:
         q = q.where(PaperTrade.status == status)
     out = []
@@ -504,20 +532,26 @@ def performance(db: Session = Depends(get_db)) -> dict[str, Any]:
     keys = {i.id: i.key for i in db.scalars(select(Instrument))}
     summary = []
     settings = load_settings()
-    for ccy, equity in (("INR", settings.risk.equity_inr), ("USD", settings.risk.equity_usd)):
-        closed = db.scalars(select(PaperTrade).where(PaperTrade.currency == ccy, PaperTrade.status == TradeStatus.CLOSED)
-                            .order_by(PaperTrade.exit_time)).all()
-        eq, curve, wins = equity, [], 0
-        for t in closed:
-            eq += float(t.net_pnl or 0)
-            wins += 1 if (t.net_pnl or 0) > 0 else 0
-            assert t.exit_time is not None
-            curve.append({"time": _sec(t.exit_time), "value": round(eq, 2)})
-        summary.append({
-            "currency": ccy, "starting_equity": equity, "equity": round(eq, 2), "closed_trades": len(closed),
-            "win_rate": round(wins / len(closed) * 100, 1) if closed else None, "net_pnl": round(eq - equity, 2),
-            "equity_curve": curve,
-        })
+    kinds = [False] + ([True] if settings.data_mode == "LIVE" or db.scalar(
+        select(func.count()).select_from(PaperTrade).where(PaperTrade.source.in_(sorted(REAL_FEEDS)))) else [])
+    for real in kinds:
+        for ccy, equity in (("INR", settings.risk.equity_inr), ("USD", settings.risk.equity_usd)):
+            closed = db.scalars(select(PaperTrade).where(
+                PaperTrade.currency == ccy, PaperTrade.status == TradeStatus.CLOSED,
+                PaperTrade.source.in_(sorted(REAL_FEEDS) if real else [DataSource.SIMULATED]),
+            ).order_by(PaperTrade.exit_time)).all()
+            eq, curve, wins = equity, [], 0
+            for t in closed:
+                eq += float(t.net_pnl or 0)
+                wins += 1 if (t.net_pnl or 0) > 0 else 0
+                assert t.exit_time is not None
+                curve.append({"time": _sec(t.exit_time), "value": round(eq, 2)})
+            summary.append({
+                "currency": ccy, "data": "REAL" if real else "SIMULATED", "starting_equity": equity,
+                "equity": round(eq, 2), "closed_trades": len(closed),
+                "win_rate": round(wins / len(closed) * 100, 1) if closed else None, "net_pnl": round(eq - equity, 2),
+                "equity_curve": curve,
+            })
     return {
         "paper": summary,
         "runs": [{**_perf_dict(p), "instrument": keys.get(p.instrument_id) if p.instrument_id else None} for p in rows],

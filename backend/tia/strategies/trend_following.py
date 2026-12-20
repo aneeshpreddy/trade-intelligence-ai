@@ -31,7 +31,6 @@ class TrendFollowing(VectorStrategy):
     timeframes = ("1d",)
     research_timeframes = ("1d",)
     enabled_by_default = False
-    paper_ready = False  # exits need the Stage C paper engine
     default_params = {"breakout_n": 50, "trend_n": 200, "trail_atr": 3.0}
     research_grid = {"breakout_n": [20, 50, 100], "trail_atr": [2.0, 3.0, 4.0]}
 

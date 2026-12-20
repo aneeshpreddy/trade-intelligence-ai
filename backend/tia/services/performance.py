@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from tia.config import Settings
-from tia.enums import RunType, TradeStatus, is_real
+from tia.enums import REAL_FEEDS, DataSource, RunType, TradeStatus
 from tia.models import PaperTrade, StrategyPerformance
 from tia.models import Strategy as StrategyRow
 from tia.scoring import score_bucket
@@ -65,18 +65,24 @@ def compute_metrics(trades: list[TradeResult], starting_equity: float) -> dict[s
     }
 
 
-def refresh_paper_performance(session: Session, strategy_id: str, currency: str, settings: Settings) -> None:
-    """Recompute the PAPER row for one strategy and currency from all its closed paper trades."""
+def refresh_paper_performance(
+    session: Session, strategy_id: str, currency: str, settings: Settings, real: bool = False,
+) -> None:
+    """Recompute the PAPER row for one strategy, currency and kind of data (simulated or real) from its closed
+    paper trades. Simulated and real-data results are never mixed."""
+    sources = sorted(REAL_FEEDS) if real else [DataSource.SIMULATED]
     trades = session.scalars(
         select(PaperTrade).where(
-            PaperTrade.strategy_id == strategy_id, PaperTrade.currency == currency, PaperTrade.status == TradeStatus.CLOSED
+            PaperTrade.strategy_id == strategy_id, PaperTrade.currency == currency, PaperTrade.status == TradeStatus.CLOSED,
+            PaperTrade.source.in_(sources),
         )
     ).all()
     if not trades:
         return
     results = []
     for t in trades:
-        risk = abs(float(t.entry_price) - float(t.stop_loss)) * t.quantity
+        planned = t.initial_stop if t.initial_stop is not None else t.stop_loss  # a trailing stop moves stop_loss
+        risk = abs(float(t.entry_price) - float(planned)) * t.quantity
         assert t.exit_time is not None and t.net_pnl is not None
         results.append(TradeResult(t.exit_time, float(t.net_pnl), float(t.net_pnl) / risk if risk else None))
     equity = settings.risk.equity_inr if currency == "INR" else settings.risk.equity_usd
@@ -84,15 +90,15 @@ def refresh_paper_performance(session: Session, strategy_id: str, currency: str,
     strat = session.get(StrategyRow, strategy_id)
     session.execute(delete(StrategyPerformance).where(
         StrategyPerformance.strategy_id == strategy_id, StrategyPerformance.run_type == RunType.PAPER,
-        StrategyPerformance.currency == currency,
+        StrategyPerformance.currency == currency, StrategyPerformance.is_tentative.is_(not real),
     ))
-    sources = {t.source for t in trades}
+    seen = {t.source for t in trades}
     session.add(StrategyPerformance(
         strategy_id=strategy_id, strategy_version=strat.version if strat else 1, run_type=RunType.PAPER,
         currency=currency, period_start=min(t.entry_time for t in trades), period_end=max(r.exit_time for r in results),
         total_trades=m["total_trades"], wins=m["wins"], losses=m["losses"], win_rate=m["win_rate"],
         net_pnl=m["net_pnl"], profit_factor=m["profit_factor"], max_drawdown=m["max_drawdown"],
         max_drawdown_pct=m["max_drawdown_pct"], avg_r=m["avg_r"],
-        data_source=sources.pop() if len(sources) == 1 else "MIXED", is_tentative=not all(is_real(s) for s in {t.source for t in trades}),
+        data_source=seen.pop() if len(seen) == 1 else "MIXED", is_tentative=not real,
         params=strat.parameters_json if strat else {}, details={"equity_curve": m["equity_curve"]},
     ))

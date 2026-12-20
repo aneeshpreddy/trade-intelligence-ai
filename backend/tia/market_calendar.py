@@ -236,3 +236,28 @@ def bar_starts(session: Session, minutes: int = BAR_MINUTES) -> list[datetime]:
 def is_last_bar_of_session(market: str, bar_start_utc: datetime, minutes: int = BAR_MINUTES) -> bool:
     s = session_containing(market, bar_start_utc)
     return bool(s and bar_start_utc + timedelta(minutes=minutes) >= s.close_utc)
+
+
+def last_closed_session(market: str, now_utc: datetime) -> Session | None:
+    """The most recent session that has closed by `now_utc`."""
+    d = local_date(market, now_utc)
+    for _ in range(30):
+        s = session_for(market, d)
+        if s and s.close_utc <= now_utc:
+            return s
+        d -= timedelta(days=1)
+    return None
+
+
+def latest_complete_bar(market: str, now_utc: datetime, minutes: int = BAR_MINUTES) -> datetime | None:
+    """Start of the most recent bar whose period has ended by `now_utc` (the session's last bar may be short)."""
+    step = timedelta(minutes=minutes)
+    s = session_containing(market, now_utc)
+    if s is not None:
+        k = int((now_utc - s.open_utc) / step)  # bars fully ended in this session
+        if k >= 1:
+            return s.open_utc + (k - 1) * step
+    prev = last_closed_session(market, now_utc)
+    if prev is None:
+        return None
+    return bar_starts(prev, minutes)[-1]

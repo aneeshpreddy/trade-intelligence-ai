@@ -18,12 +18,16 @@ export function Options({ watch, tick }: { watch: WatchItem[] | null; tick: stri
   const maxOi = useMemo(() => Math.max(1, ...(c?.rows ?? []).flatMap((r) => [r.CE?.oi ?? 0, r.PE?.oi ?? 0])), [c]);
   const atm = c ? c.rows.reduce((best, r) => (Math.abs(r.strike - c.spot) < Math.abs(best - c.spot) ? r.strike : best), c.rows[0]?.strike ?? 0) : 0;
   const us = c?.instrument.market === "US";
+  const realSpot = c ? c.instrument.data_feed !== "SIMULATED" : false;
+  const kind = !c ? null : !c.simulated ? "real" : realSpot ? "modelled" : "sim";
 
   return (
     <div className="view">
       <div className="view-head">
         <h1>Options chain</h1>
-        <Chip kind="sim">SIMULATED · Black-Scholes model prices</Chip>
+        {kind === "real" ? <Chip kind="up">REAL · Yahoo quotes, delayed</Chip>
+          : kind === "modelled" ? <Chip kind="sim">MODELLED · Black-Scholes off the real spot</Chip>
+          : <Chip kind="sim">SIMULATED · Black-Scholes model prices</Chip>}
         <span className="spacer" />
         <select value={id ?? ""} onChange={(e) => { setInstId(Number(e.target.value)); setExpiry(null); }}>
           {fno.map((w) => <option key={w.id} value={w.id}>{w.symbol}</option>)}
@@ -93,8 +97,17 @@ export function Options({ watch, tick }: { watch: WatchItem[] | null; tick: stri
             </table>
           </Panel>
           <p className="faint" style={{ marginTop: 10 }}>
-            Premiums come from Black-Scholes at a simulated implied-volatility smile; open interest and volume are synthetic.
-            Shaded cells are in the money. This chain exists to exercise the analysis and must not be read as market data.
+            {kind === "real" ? (
+              <>Bid, ask, last price, volume, open interest and implied volatility from Yahoo, delayed and refreshed every 15 minutes
+                while the market is open. Greeks are computed here from that implied volatility. Shaded cells are in the money. Check a
+                live quote before acting on any price.</>
+            ) : kind === "modelled" ? (
+              <>No free source for NSE option chains: premiums come from Black-Scholes at a modelled volatility smile around the real
+                underlying price; open interest and volume are synthetic. Shaded cells are in the money. Not market data.</>
+            ) : (
+              <>Premiums come from Black-Scholes at a simulated implied-volatility smile; open interest and volume are synthetic.
+                Shaded cells are in the money. This chain exists to exercise the analysis and must not be read as market data.</>
+            )}
           </p>
         </>
       )}

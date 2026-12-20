@@ -180,11 +180,11 @@ export function PriceChart({ data, overlays, height }: { data: ChartData | null;
     for (const tr of data.trades.filter((x) => x.status === "OPEN")) {
       addPL(tr.entry, C.ema20, "entry");
       addPL(tr.stop, C.down, "SL");
-      addPL(tr.target, C.up, "TGT");
+      if (tr.target !== null) addPL(tr.target, C.up, "TGT");
     }
     for (const sg of data.signals.filter((x) => x.status === "ACTIVE")) {
       addPL(sg.stop, C.down, `#${sg.id} SL`);
-      addPL(sg.target, C.up, `#${sg.id} TGT`);
+      if (sg.target !== null) addPL(sg.target, C.up, `#${sg.id} TGT`);
     }
 
     if (range) {

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { DataFilter } from "../api";
 
 export function Panel(props: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; bodyClass?: string; flush?: boolean }) {
   return (
@@ -38,3 +39,9 @@ export function Empty({ children }: { children: ReactNode }) {
 export function trendKind(state: string | null | undefined): string {
   return state === "BULLISH" ? "up" : state === "BEARISH" ? "down" : "";
 }
+
+/** The simulated / real-data filter on lists; defaults to the app's current mode. */
+export const DATA_LABELS = ["Simulated", "Real data", "Both"] as const;
+export type DataLabel = (typeof DATA_LABELS)[number];
+export const DATA_FILTER: Record<DataLabel, DataFilter> = { Simulated: "simulated", "Real data": "real", Both: "all" };
+export const defaultDataLabel = (live: boolean): DataLabel => (live ? "Real data" : "Simulated");

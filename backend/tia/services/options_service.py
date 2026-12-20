@@ -1,4 +1,4 @@
-"""Simulated option-chain snapshots and the options idea attached to signals."""
+"""Option-chain snapshots (simulated, or real US chains from Yahoo) and the options idea attached to signals."""
 
 from __future__ import annotations
 
@@ -14,8 +14,10 @@ from tia import market_calendar as cal
 from tia.catalog import InstrumentSpec
 from tia.config import Settings
 from tia.models import Instrument, OptionContract, OptionSnapshot
-from tia.options.chain import generate_chain, realized_vol
+from tia.options.black_scholes import greeks
+from tia.options.chain import generate_chain, realized_vol, time_to_expiry
 from tia.providers.simulated import bars_per_session
+from tia.providers.yahoo_options import RealQuote
 from tia.types import to_decimal
 
 
@@ -75,6 +77,78 @@ def snapshot_options(
     return len(rows)
 
 
+def snapshot_real_chain(
+    session: Session, inst: Instrument, ts: datetime, spot: float, quotes: list[RealQuote], settings: Settings,
+) -> int:
+    """Store a real chain (Yahoo, delayed) as one snapshot at `ts`; Greeks from Yahoo's implied volatility."""
+    contracts = {
+        (c.expiry_date, float(c.strike_price), c.option_type): c
+        for c in session.scalars(select(OptionContract).where(OptionContract.underlying_id == inst.id))
+    }
+    prev_oi: dict[int, int] = {}
+    last_ts = session.scalar(
+        select(func.max(OptionSnapshot.ts)).join(OptionContract).where(OptionContract.underlying_id == inst.id)
+    )
+    if last_ts is not None:
+        prev_oi = dict(session.execute(
+            select(OptionSnapshot.contract_id, OptionSnapshot.open_interest).join(OptionContract)
+            .where(OptionContract.underlying_id == inst.id, OptionSnapshot.ts == last_ts)
+        ).all())
+    r = _rate(settings, inst.market)
+    rows = []
+    for q in quotes:
+        key = (q.expiry, float(to_decimal(q.strike)), q.option_type)
+        c = contracts.get(key)
+        if c is None:
+            c = OptionContract(
+                underlying_id=inst.id, expiry_date=q.expiry, strike_price=to_decimal(q.strike), option_type=q.option_type,
+                multiplier=inst.lot_size, currency=inst.currency, is_simulated=False, is_active=True,
+            )
+            session.add(c)
+            session.flush()
+            contracts[key] = c
+        iv = min(max(q.iv, 0.01), 3.0)
+        g = greeks(spot, q.strike, time_to_expiry(ts, q.expiry, inst.market), r, iv, q.option_type == "CE")
+        prev = prev_oi.get(c.id)
+        rows.append(OptionSnapshot(
+            contract_id=c.id, ts=ts, underlying_price=to_decimal(spot), option_price=to_decimal(q.price),
+            bid=to_decimal(q.bid), ask=to_decimal(q.ask), volume=q.volume, open_interest=q.open_interest,
+            oi_change=q.open_interest - prev if prev is not None else 0, implied_vol=q.iv, delta=g.delta,
+            gamma=g.gamma, theta=g.theta, vega=g.vega, source="LIVE",
+        ))
+    session.add_all(rows)
+    today = cal.local_date(inst.market, ts)
+    session.execute(
+        update(OptionContract).where(OptionContract.underlying_id == inst.id, OptionContract.expiry_date < today)
+        .values(is_active=False)
+    )
+    return len(rows)
+
+
+def last_snapshot_ts(session: Session, inst_id: int) -> datetime | None:
+    return session.scalar(
+        select(func.max(OptionSnapshot.ts)).join(OptionContract).where(OptionContract.underlying_id == inst_id)
+    )
+
+
+def prune_keep_daily(session: Session, inst_id: int, now: datetime, market: str, keep_days: int = 3) -> None:
+    """Real chains: intraday snapshots are kept for `keep_days`; the last snapshot of each day is kept for
+    good, building a history for later option research."""
+    cutoff = now - timedelta(days=keep_days)
+    ids = select(OptionContract.id).where(OptionContract.underlying_id == inst_id)
+    stamps = session.scalars(
+        select(OptionSnapshot.ts).where(OptionSnapshot.contract_id.in_(ids), OptionSnapshot.ts < cutoff).distinct()
+    ).all()
+    last_per_day: dict[date, datetime] = {}
+    for t in stamps:
+        d = cal.local_date(market, t)
+        if d not in last_per_day or t > last_per_day[d]:
+            last_per_day[d] = t
+    drop = [t for t in stamps if t not in set(last_per_day.values())]
+    if drop:
+        session.execute(delete(OptionSnapshot).where(OptionSnapshot.contract_id.in_(ids), OptionSnapshot.ts.in_(drop)))
+
+
 def prune_snapshots(session: Session, inst_id: int, now: datetime, keep_days: int = 3) -> None:
     """Keep the chain history small: snapshots older than `keep_days` (market time) are removed."""
     cutoff = now - timedelta(days=keep_days)
@@ -92,6 +166,7 @@ def latest_chain(session: Session, inst_id: int, expiry: date | None = None) -> 
         select(OptionContract, OptionSnapshot).join(OptionSnapshot, OptionSnapshot.contract_id == OptionContract.id)
         .where(OptionContract.underlying_id == inst_id, OptionSnapshot.ts == last_ts)
     ).all()
+    simulated = any(c.is_simulated for c, _ in rows)
     expiries = sorted({c.expiry_date for c, _ in rows})
     if not expiries:
         return None
@@ -113,7 +188,7 @@ def latest_chain(session: Session, inst_id: int, expiry: date | None = None) -> 
     pe_oi = sum(r.get("PE", {}).get("oi", 0) for r in table)
     return {
         "ts": last_ts, "expiry": exp, "expiries": expiries, "spot": spot, "rows": table,
-        "pcr": round(pe_oi / ce_oi, 3) if ce_oi else None, "max_pain": _max_pain(table), "simulated": True,
+        "pcr": round(pe_oi / ce_oi, 3) if ce_oi else None, "max_pain": _max_pain(table), "simulated": simulated,
     }
 
 
@@ -133,7 +208,7 @@ def _max_pain(table: list[dict[str, Any]]) -> float | None:
 
 
 def spread_idea(session: Session, inst: Instrument, direction: str, target: float, now: datetime) -> dict[str, Any] | None:
-    """A defined-risk vertical spread in the signal's direction from the latest simulated chain:
+    """A defined-risk vertical spread in the signal's direction from the latest chain (real or simulated):
     LONG -> bull call spread (buy ATM call, sell the call nearest the target);
     SHORT -> bear put spread (buy ATM put, sell the put nearest the target).
     Uses the nearest expiry at least 5 days out. Returns None if no chain is available."""
@@ -172,12 +247,13 @@ def spread_idea(session: Session, inst: Instrument, direction: str, target: floa
     summary = (
         f"{name} {exp.isoformat()}: buy {atm['strike']:g}{t} / sell {short['strike']:g}{t} for a net debit of "
         f"{debit:.2f} ({debit * mult:,.0f} per lot of {mult}); max loss {debit * mult:,.0f}, max profit "
-        f"{(width - debit) * mult:,.0f}, breakeven {be:.2f}. Simulated prices."
+        f"{(width - debit) * mult:,.0f}, breakeven {be:.2f}. "
+        + ("Simulated prices." if chain["simulated"] else "Yahoo prices, delayed; check live quotes before trading.")
     )
     return {
         "structure": name, "expiry": exp.isoformat(), "long_strike": atm["strike"], "short_strike": short["strike"],
         "option_type": leg_type, "net_debit": round(debit, 2), "multiplier": mult,
         "max_loss": round(debit * mult, 2), "max_profit": round((width - debit) * mult, 2),
         "breakeven": round(be, 2), "long_delta": atm[leg_type]["delta"], "short_delta": short[leg_type]["delta"],
-        "summary": summary, "simulated": True,
+        "summary": summary, "simulated": chain["simulated"],
     }

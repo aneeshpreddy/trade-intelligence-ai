@@ -42,9 +42,30 @@ export type Market = "IN" | "US";
 export type Direction = "LONG" | "SHORT";
 export type Timeframe = "5m" | "15m" | "1h" | "1d";
 
+export interface MarketFreshness {
+  market: Market;
+  session_open: boolean;
+  latest_expected: string | null;
+  last_bar: string | null;
+  missing_bars: number;
+  stale: boolean;
+}
+
+export interface LiveStatus {
+  markets: Partial<Record<Market, MarketFreshness>>;
+  last_poll_at: string | null;
+  bars_processed: number;
+  errors: string[];
+}
+
+export type DataMode = "SIMULATED" | "LIVE";
+
 export interface FeedStatus {
-  state: "STARTING" | "SEEDING" | "RUNNING" | "PAUSED" | "RETRYING";
+  state: "STARTING" | "SEEDING" | "RUNNING" | "PAUSED" | "RETRYING" | "STALE";
   message: string;
+  mode: DataMode;
+  live: LiveStatus | null;
+  /** SIMULATED: the simulated clock. LIVE: the time of the last poll. */
   sim_time: string | null;
   open_markets: Market[];
   last_tick_at: string | null;
@@ -58,7 +79,7 @@ export interface FeedStatus {
 export interface Status {
   feed: FeedStatus;
   counts: { active_signals: number; open_trades: number; bars: number };
-  data_mode: string;
+  data_mode: DataMode;
   real_orders: boolean;
 }
 
@@ -110,10 +131,10 @@ export interface ChartData {
   overlays: Record<string, Point[]>;
   oscillators: Record<string, Point[]>;
   patterns: { time: number; name: string; direction: string; strength: number; confirmed: boolean | null }[];
-  signals: { id: number; time: number; direction: Direction; status: string; entry: number; stop: number; target: number }[];
+  signals: { id: number; time: number; direction: Direction; status: string; entry: number; stop: number; target: number | null }[];
   trades: {
     id: number; direction: Direction; status: string; entry_time: number; entry: number;
-    exit_time: number | null; exit: number | null; stop: number; target: number;
+    exit_time: number | null; exit: number | null; stop: number; target: number | null;
   }[];
 }
 
@@ -132,7 +153,12 @@ export interface Analysis {
 export interface OptionsIdea {
   structure: string; expiry: string; long_strike: number; short_strike: number; option_type: string;
   net_debit: number; multiplier: number; max_loss: number; max_profit: number; breakeven: number; summary: string;
+  simulated?: boolean;
 }
+
+/** Which data a list shows: the app's current mode by default. */
+export type DataFilter = "simulated" | "real" | "all";
+export const dataQuery = (d: DataFilter) => (d === "all" ? "" : `&data=${d}`);
 
 export interface Signal {
   id: number;
@@ -148,7 +174,8 @@ export interface Signal {
   direction: Direction;
   entry_price: number;
   stop_loss: number;
-  target_price: number;
+  /** null: no fixed target, the exit rules manage the trade */
+  target_price: number | null;
   suggested_qty: number;
   risk_amount: number;
   score: number;
@@ -160,7 +187,26 @@ export interface Signal {
   valid_until: string;
   source: string;
   acknowledged: boolean;
+  /** passed the research gates with these parameters */
+  proven: boolean;
+  exit_rules: string;
+  vehicle: string | null;
+  vehicles: Vehicle[] | null;
   events?: { ts: string; type: string; message: string }[];
+}
+
+export interface Vehicle {
+  vehicle: "FUTURES" | "CASH_INTRADAY" | "CASH_DELIVERY" | "SHARES";
+  label: string;
+  unit: string;
+  ok: boolean;
+  qty: number;
+  lots: number | null;
+  risk_amount: number;
+  risk_pct: number;
+  reason: string | null;
+  est_costs: number;
+  cost_r: number | null;
 }
 
 export interface Trade {
@@ -178,7 +224,14 @@ export interface Trade {
   exit_price: number | null;
   quantity: number;
   stop_loss: number;
-  target: number;
+  target: number | null;
+  initial_stop: number | null;
+  timeframe: Timeframe | null;
+  exit_rules: string;
+  bars_held: number;
+  /** an exit decided at a bar close, filled at the next open */
+  pending_exit: string | null;
+  vehicle: string | null;
   gross_pnl: number | null;
   fees: number;
   net_pnl: number | null;
@@ -345,7 +398,7 @@ export interface BacktestTrade {
 
 export interface Performance {
   paper: {
-    currency: "INR" | "USD"; starting_equity: number; equity: number; closed_trades: number; win_rate: number | null;
+    currency: "INR" | "USD"; data: "SIMULATED" | "REAL"; starting_equity: number; equity: number; closed_trades: number; win_rate: number | null;
     net_pnl: number; equity_curve: Point[];
   }[];
   runs: PerfRun[];
@@ -372,6 +425,7 @@ export interface AlertItem {
 }
 
 export interface Settings {
+  data_mode: DataMode;
   watchlist: string[];
   auto_paper_trade: boolean;
   square_off_intraday: boolean;
@@ -380,11 +434,13 @@ export interface Settings {
     equity_inr: number; equity_usd: number; risk_per_trade_pct: number; max_risk_per_trade_pct: number;
     daily_loss_limit_pct: number; max_open_positions: number;
   };
-  alerts: { notify_new_signals: boolean; notify_trades: boolean; sound: boolean; min_score: number };
+  alerts: { notify_new_signals: boolean; notify_trades: boolean; sound: boolean; min_score: number; notify_unproven: boolean };
   simulation: { seconds_per_bar: number; seed: number; history_days: number; options_every_n_bars: number };
+  live: { poll_seconds: number; idle_poll_seconds: number; stale_bars: number; daily_delay_min: number; catchup_max_bars: number };
   fees: {
     in_flat_per_order: number; in_bps_turnover: number; us_flat_per_order: number; us_bps_turnover: number;
     slippage_bps: number;
+    india: Record<string, number>;
   };
   risk_free_rate_in: number;
   risk_free_rate_us: number;

@@ -30,7 +30,6 @@ class PullbackUptrend(VectorStrategy):
     timeframes = ("1d",)
     research_timeframes = ("1d",)
     enabled_by_default = False
-    paper_ready = False  # exits need the Stage C paper engine
     default_params = {"rsi_n": 2, "rsi_entry": 10.0, "trend_n": 200, "exit_ma": 5, "stop_atr": 3.0, "max_bars": 10}
     research_grid = {"rsi_entry": [5.0, 10.0, 15.0], "exit_ma": [3, 5, 10]}
 

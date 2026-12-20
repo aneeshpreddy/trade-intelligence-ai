@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { get, post, type AlertItem, type Settings, type Status, type WatchItem } from "./api";
+import { get, post, type AlertItem, type FeedStatus, type Market, type Settings, type Status, type WatchItem } from "./api";
+import { Chip } from "./components/ui";
 import { marketTime } from "./format";
 import { usePoll } from "./hooks";
 import { beep, notify } from "./notify";
@@ -63,6 +64,9 @@ export default function App() {
   });
 
   const feed = status.data?.feed;
+  const live = feed?.mode === "LIVE";
+  const now = useNow(live ? 15000 : null);
+  const clockTime = live ? new Date(now).toISOString() : feed?.sim_time;
   const connected = !!status.data;
   const ready = feed && feed.state !== "STARTING" && feed.state !== "SEEDING";
 
@@ -73,15 +77,26 @@ export default function App() {
 
   return (
     <div className="app">
-      <div className="sim-banner" data-tauri-drag-region>
-        <b>SIMULATED DATA</b> · paper trading only · no real orders are ever placed
-        <span className="spacer" />
-        {feed?.sim_time && <span className="mono">sim {new Date(feed.sim_time).toISOString().slice(0, 16).replace("T", " ")} UTC</span>}
+      <div className={`sim-banner ${live ? "live" : ""}`} data-tauri-drag-region>
+        {live ? (
+          <>
+            <b>REAL MARKET DATA</b> · Yahoo, delayed · paper trading only · no real orders are ever placed
+            <span className="spacer" />
+            {feed && <Freshness feed={feed} />}
+            {feed?.sim_time && <span className="mono">last poll {marketTime(feed.sim_time, Intl.DateTimeFormat().resolvedOptions().timeZone, false)}</span>}
+          </>
+        ) : (
+          <>
+            <b>SIMULATED DATA</b> · paper trading only · no real orders are ever placed
+            <span className="spacer" />
+            {feed?.sim_time && <span className="mono">sim {new Date(feed.sim_time).toISOString().slice(0, 16).replace("T", " ")} UTC</span>}
+          </>
+        )}
       </div>
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-name">Trade Intelligence</div>
-          <div className="brand-sub">F&amp;O analysis · India &amp; US · v1.0</div>
+          <div className="brand-sub">F&amp;O analysis · India &amp; US</div>
         </div>
         <nav className="nav">
           {NAV.map((n) => (
@@ -94,13 +109,13 @@ export default function App() {
         </nav>
         <div className="feed-box">
           <div className="feed-state">
-            <span className={`dot ${feed?.state === "RUNNING" ? "running" : feed?.state === "PAUSED" ? "paused" : feed?.state === "RETRYING" ? "error" : ""}`} />
+            <span className={`dot ${feed?.state === "RUNNING" ? "running" : feed?.state === "PAUSED" || feed?.state === "STALE" ? "paused" : feed?.state === "RETRYING" ? "error" : ""}`} />
             <span>{feed?.message ?? "Connecting…"}</span>
           </div>
-          {feed?.sim_time && (
+          {feed && clockTime && (
             <div className="clock mono">
-              <div className="clock-row"><span className="faint">NSE</span><span>{marketTime(feed.sim_time, "Asia/Kolkata")} {feed.open_markets.includes("IN") ? <span className="up">●</span> : <span className="faint">○</span>}</span></div>
-              <div className="clock-row"><span className="faint">NYSE</span><span>{marketTime(feed.sim_time, "America/New_York")} {feed.open_markets.includes("US") ? <span className="up">●</span> : <span className="faint">○</span>}</span></div>
+              <div className="clock-row"><span className="faint">NSE{live ? "" : " sim"}</span><span>{marketTime(clockTime, "Asia/Kolkata")} {feed.open_markets.includes("IN") ? <span className="up">●</span> : <span className="faint">○</span>}</span></div>
+              <div className="clock-row"><span className="faint">NYSE{live ? "" : " sim"}</span><span>{marketTime(clockTime, "America/New_York")} {feed.open_markets.includes("US") ? <span className="up">●</span> : <span className="faint">○</span>}</span></div>
             </div>
           )}
           <div style={{ display: "flex", gap: 6 }}>
@@ -109,7 +124,11 @@ export default function App() {
             ) : (
               <button className="btn small" onClick={() => feedAction("pause")} disabled={!ready}>Pause</button>
             )}
-            <button className="btn small" onClick={() => feedAction("step")} disabled={!ready} title="Advance one 5-minute bar">Step bar</button>
+            {live ? (
+              <button className="btn small" onClick={() => feedAction("step")} disabled={!ready} title="Fetch new bars from Yahoo now">Poll now</button>
+            ) : (
+              <button className="btn small" onClick={() => feedAction("step")} disabled={!ready} title="Advance one 5-minute bar">Step bar</button>
+            )}
           </div>
         </div>
       </aside>
@@ -122,13 +141,14 @@ export default function App() {
               onSelect={setSelected}
               onOpenSignal={(id) => { setOpenSignal(id); setView("signals"); }}
               tick={tick}
+              live={live}
             />
           </div>
         )}
-        {view === "signals" && <Signals openId={openSignal} setOpenId={setOpenSignal} tick={tick} />}
+        {view === "signals" && <Signals openId={openSignal} setOpenId={setOpenSignal} tick={tick} live={live} />}
         {view === "options" && <Options watch={watch.data} tick={tick} />}
-        {view === "trades" && <Trades tick={tick} />}
-        {view === "performance" && <Performance tick={tick} />}
+        {view === "trades" && <Trades tick={tick} live={live} />}
+        {view === "performance" && <Performance tick={tick} live={live} />}
         {view === "research" && <Research />}
         {view === "strategies" && <Strategies />}
         {view === "settings" && <SettingsView onSaved={() => { settings.refresh(); watch.refresh(); }} />}
@@ -147,7 +167,7 @@ export default function App() {
         <div className="overlay">
           <div className="overlay-card">
             <div className="spinner" />
-            <h2>{!connected ? "Connecting to the analysis engine…" : feed?.state === "SEEDING" ? "Preparing simulated market data" : "Starting…"}</h2>
+            <h2>{!connected ? "Connecting to the analysis engine…" : feed?.state === "SEEDING" ? (live ? "Connecting to real market data" : "Preparing simulated market data") : "Starting…"}</h2>
             <p className="muted" style={{ margin: 0 }}>
               {!connected
                 ? "The Python backend runs at 127.0.0.1:8000. The desktop app starts it automatically; in development run backend/run.sh."
@@ -159,6 +179,35 @@ export default function App() {
       )}
     </div>
   );
+}
+
+const MARKET_LABEL: Record<Market, string> = { IN: "NSE", US: "NYSE" };
+
+/** Per market: closed, up to date, or how many bars are missing (stale bars' signals are stored as missed). */
+function Freshness({ feed }: { feed: FeedStatus }) {
+  const markets = feed.live?.markets ?? {};
+  return (
+    <>
+      {(Object.keys(markets) as Market[]).map((m) => {
+        const f = markets[m]!;
+        const label = MARKET_LABEL[m];
+        if (f.stale) return <Chip key={m} kind="down">{label} {f.missing_bars} bars late</Chip>;
+        if (f.missing_bars > 0) return <Chip key={m} kind="sim">{label} catching up</Chip>;
+        return <Chip key={m} kind={f.session_open ? "up" : ""}>{label} {f.session_open ? "up to date" : "closed"}</Chip>;
+      })}
+    </>
+  );
+}
+
+/** Wall-clock time, refreshed every `ms` (null: not refreshed). */
+function useNow(ms: number | null): number {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (ms === null) return;
+    const id = window.setInterval(() => setNow(Date.now()), ms);
+    return () => window.clearInterval(id);
+  }, [ms]);
+  return now;
 }
 
 /** Poll new alerts, show them as toasts, and send desktop notifications/sounds for the ones flagged `notify`. */

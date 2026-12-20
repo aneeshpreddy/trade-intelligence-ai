@@ -1,17 +1,14 @@
-"""The market feed loop.
+"""The market feed loop, in one of two data modes (Settings → data_mode).
 
-Simulated time: one global clock advances 5 minutes per tick (every `seconds_per_bar` wall seconds),
-skipping periods when no market is open, so Indian and US sessions follow each other as in reality.
-The clock is persisted, so monitoring resumes where it stopped after a restart or sleep.
+SIMULATED: one global clock advances 5 minutes per tick (every `seconds_per_bar` wall seconds), skipping
+periods when no market is open, so Indian and US sessions follow each other as in reality. The clock is
+persisted, so monitoring resumes where it stopped after a restart.
 
-Per tick, for each active instrument with a new bar, in this order:
-  1. store the bar (idempotent)
-  2. paper engine: fill pending orders at the bar's open, check stops/targets, session square-off
-  3. signal lifecycle: expire / invalidate ACTIVE signals
-  4. incremental analysis (indicators, patterns, market state) for 5m
-  5. strategies on the just-closed bar -> new signals (and opt-in auto paper orders)
-  6. higher-timeframe aggregation; at session end, daily analysis
-  7. every N bars, a simulated option-chain snapshot
+LIVE: the wall clock; the watchlist's real-data instruments are polled from Yahoo (services/live.py).
+
+Either way each new bar goes through the same steps (services/bar_pipeline.py): store, paper fills and
+exits, signal lifecycle, analysis, strategies; and at each session end the daily step. The simulated mode
+also writes higher-timeframe aggregates and option-chain snapshots.
 Failures are retried with exponential backoff and surfaced in the status as "retrying".
 """
 
@@ -36,8 +33,9 @@ from tia.enums import AlertLevel, DataSource
 from tia.models import Instrument
 from tia.providers.base import MarketDataProvider
 from tia.providers.simulated import SimulatedProvider
-from tia.services import ingestion, paper, pipeline, signals
+from tia.services import bar_pipeline, ingestion, pipeline
 from tia.services.common import add_alert, get_state, load_bars, set_state
+from tia.services.live import LiveFeed
 from tia.services.options_service import prune_snapshots, snapshot_options
 from tia.strategies.registry import sync_strategies
 
@@ -50,8 +48,10 @@ BAR = timedelta(minutes=cal.BAR_MINUTES)
 
 @dataclass
 class FeedStatus:
-    state: str = "STARTING"  # STARTING, SEEDING, RUNNING, PAUSED, RETRYING
+    state: str = "STARTING"  # STARTING, SEEDING, RUNNING, PAUSED, RETRYING, STALE
     message: str = "Starting…"
+    mode: str = "SIMULATED"  # SIMULATED or LIVE
+    live: dict[str, object] | None = None  # LIVE: freshness per market, last poll, errors
     sim_time: str | None = None
     open_markets: list[str] = field(default_factory=list)
     last_tick_at: str | None = None
@@ -76,10 +76,12 @@ def advance_clock(clock: datetime) -> datetime:
 
 
 class FeedEngine:
-    def __init__(self, provider: MarketDataProvider | None = None) -> None:
+    def __init__(self, provider: MarketDataProvider | None = None, live: LiveFeed | None = None) -> None:
         settings = load_settings()
         self.provider = provider or SimulatedProvider(seed=settings.simulation.seed)
-        self.status = FeedStatus()
+        self.live = live or LiveFeed()
+        self.status = FeedStatus(mode=settings.data_mode)
+        self._mode_ready: str | None = None  # the mode whose set-up has run
         self._lock = threading.Lock()  # one tick at a time
         self._task: asyncio.Task[None] | None = None
         self.ready = threading.Event()
@@ -89,21 +91,41 @@ class FeedEngine:
         v = get_state(session, CLOCK_KEY)
         return datetime.fromisoformat(v) if v else None
 
+    def now(self, session: Session) -> datetime | None:
+        """The feed's current time: the simulated clock, or the wall clock in LIVE mode."""
+        if load_settings().data_mode == "LIVE":
+            return datetime.now(UTC)
+        return self.clock(session)
+
     def is_paused(self, session: Session) -> bool:
         return bool(get_state(session, PAUSE_KEY, False))
 
     def set_paused(self, paused: bool) -> None:
         with session_scope(write=True) as s:
             set_state(s, PAUSE_KEY, paused)
+        self._set_running(paused)
+
+    def _set_running(self, paused: bool) -> None:
+        live = self.status.mode == "LIVE"
         self.status.state = "PAUSED" if paused else "RUNNING"
-        self.status.message = "Feed paused" if paused else "Simulated feed running"
+        if paused:
+            self.status.message = "Real-data polling paused" if live else "Feed paused"
+            return
+        self.status.message = "Real market data (Yahoo, delayed)" if live else "Simulated feed running"
+        if live and self.status.live:
+            markets = self.status.live.get("markets")
+            stale = [m for m, f in markets.items() if f.get("stale")] if isinstance(markets, dict) else []
+            if stale:
+                self.status.state = "STALE"
+                self.status.message = (f"Data is late for {', '.join(stale)}: new signals there are recorded as missed, "
+                                       "without alerts")
 
     def status_dict(self) -> dict[str, object]:
         return asdict(self.status)
 
     # -- bootstrap -----------------------------------------------------------------------------------
     def bootstrap(self) -> None:
-        """Create instruments and strategies, seed history for watchlist instruments, init the clock."""
+        """Create instruments and strategies and init the clock; then set up the current data mode."""
         settings = load_settings()
         with session_scope(write=True) as s:
             ingestion.ensure_instruments(s, settings)
@@ -113,12 +135,34 @@ class FeedEngine:
                 clock = _floor_bar(datetime.now(UTC))
                 set_state(s, CLOCK_KEY, clock.isoformat())
         self.status.sim_time = clock.isoformat()
-        self.seed_missing(clock)
+        self.prepare_mode(settings.data_mode)
         self.ready.set()
         with session_scope() as s:
             paused = self.is_paused(s)
-        self.status.state = "PAUSED" if paused else "RUNNING"
-        self.status.message = "Feed paused" if paused else "Simulated feed running"
+        self._set_running(paused)
+
+    def request_setup(self) -> None:
+        """Run the current mode's set-up again before the next tick (e.g. after a watchlist change)."""
+        self._mode_ready = None
+
+    def prepare_mode(self, mode: str) -> None:
+        """Seed simulated history, or activate the LIVE instruments and fetch their history."""
+        self.status.mode = mode
+        if mode == "LIVE":
+            self.status.state = "SEEDING"
+
+            def note(msg: str) -> None:
+                self.status.message = msg
+
+            note("Connecting to real market data…")
+            self.live.bootstrap(note)
+            self.status.sim_time = datetime.now(UTC).isoformat()
+        else:
+            with session_scope() as s:
+                clock = self.clock(s) or _floor_bar(datetime.now(UTC))
+            self.seed_missing(clock)
+            self.status.sim_time = clock.isoformat()
+        self._mode_ready = mode
 
     def seed_missing(self, clock: datetime) -> None:
         settings = load_settings()
@@ -151,6 +195,29 @@ class FeedEngine:
 
     # -- tick ----------------------------------------------------------------------------------------
     def tick(self, force: bool = False) -> int:
+        """One step of the current mode: a simulated bar, or a real-data poll. Returns bars processed."""
+        settings = load_settings()
+        if settings.data_mode != self._mode_ready:
+            with self._lock:
+                self.prepare_mode(settings.data_mode)
+        if settings.data_mode == "LIVE":
+            return self.live_tick(force)
+        return self.sim_tick(force)
+
+    def live_tick(self, force: bool = False) -> int:
+        with self._lock:
+            with session_scope() as s:
+                if self.is_paused(s) and not force:
+                    return 0
+            st = self.live.poll()
+            self.status.live = st.as_dict()
+            self.status.sim_time = st.last_poll_at
+            self.status.open_markets = [m for m, f in st.markets.items() if f.session_open]
+            self.status.last_tick_at = datetime.now(UTC).isoformat()
+            self.status.ticks += 1
+            return st.bars_processed
+
+    def sim_tick(self, force: bool = False) -> int:
         """Advance the simulated clock by one bar and process new bars. Returns bars processed."""
         with self._lock:
             settings = load_settings()
@@ -184,20 +251,7 @@ class FeedEngine:
             self.provider.limiter.wait()
             new = self.provider.bars_since(spec, last, clock)
             for b in new:
-                bar = {"ts": b.ts, "open": b.open, "high": b.high, "low": b.low, "close": b.close}
-                ingestion.upsert_bars(s, inst.id, "5m", [b], self.provider.source)
-                paper.process_bar(s, inst, bar, settings)
-                analysis = pipeline.analyze_and_store(s, inst, "5m")
-                signals.update_lifecycle(s, inst, bar, analysis.frame.iloc[-1]["trend_state"] if analysis else None)
-                if analysis is not None:
-                    created = signals.run_strategies(s, inst, analysis, "5m", settings)
-                    if settings.auto_paper_trade:
-                        for sig in created:
-                            if sig.status == "ACTIVE":
-                                try:
-                                    paper.place_order_from_signal(s, sig, settings, note="auto")
-                                except paper.PaperError as e:
-                                    add_alert(s, AlertLevel.WARNING, f"Auto paper order skipped: {inst.symbol}", str(e))
+                bar_pipeline.process_5m_bar(s, inst, b, settings, self.provider.source)
                 self._after_bar(s, inst, spec, b.ts, b.close, settings)
             return len(new)
 
@@ -211,7 +265,7 @@ class FeedEngine:
         idx = int((ts - sess.open_utc) / BAR)
         last_of_session = ts + BAR >= sess.close_utc
         if last_of_session:
-            pipeline.analyze_and_store(s, inst, "1d")
+            bar_pipeline.daily_step(s, inst, settings, now=ts + BAR)
             prune_snapshots(s, inst.id, ts)
         if inst.has_derivatives and (idx % settings.simulation.options_every_n_bars == 0 or last_of_session):
             bars = load_bars(s, inst.id, "5m", limit=400)
@@ -222,19 +276,23 @@ class FeedEngine:
         await asyncio.to_thread(self._safe_bootstrap)
         while True:
             settings = load_settings()
+            live = settings.data_mode == "LIVE"
             delay = settings.simulation.seconds_per_bar
+            if live:
+                any_open = any(cal.session_containing(m, datetime.now(UTC) - timedelta(minutes=30)) or
+                               cal.session_containing(m, datetime.now(UTC)) for m in cal.SESSIONS)
+                delay = settings.live.poll_seconds if any_open else settings.live.idle_poll_seconds
             try:
                 started = time.monotonic()
                 await asyncio.to_thread(self.tick)
                 if self.status.consecutive_failures:
                     with session_scope(write=True) as s:
-                        add_alert(s, AlertLevel.INFO, "Data feed restored", "The simulated feed is running again.")
+                        add_alert(s, AlertLevel.INFO, "Data feed restored", "The data feed is running again.")
                 self.status.consecutive_failures = 0
                 self.status.next_retry_in_s = None
                 with session_scope() as s:
                     paused = self.is_paused(s)
-                self.status.state = "PAUSED" if paused else "RUNNING"
-                self.status.message = "Feed paused" if paused else "Simulated feed running"
+                self._set_running(paused)
                 delay = max(0.05, delay - (time.monotonic() - started))
             except asyncio.CancelledError:
                 raise
@@ -252,7 +310,15 @@ class FeedEngine:
                             add_alert(s, AlertLevel.ERROR, "Data feed unavailable – retrying…", repr(e)[:300], notify=True)
                     except Exception:
                         log.exception("could not record alert")
-            await asyncio.sleep(delay)
+            await self._sleep(delay, settings.data_mode)
+
+    async def _sleep(self, delay: float, mode: str) -> None:
+        """Sleep, but wake early when the data mode is switched in Settings."""
+        end = time.monotonic() + delay
+        while time.monotonic() < end:
+            await asyncio.sleep(min(1.0, max(0.0, end - time.monotonic())))
+            if load_settings().data_mode != mode:
+                return
 
     def _safe_bootstrap(self) -> None:
         attempt = 0

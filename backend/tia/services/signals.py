@@ -19,17 +19,16 @@ from sqlalchemy.orm import Session
 
 from tia import market_calendar as cal
 from tia.config import Settings
-from tia.enums import AlertLevel, SignalStatus, TradeStatus
+from tia.enums import REAL_FEEDS, AlertLevel, DataSource, SignalStatus, TradeStatus, is_real
 from tia.explain import explain_signal, fmt_money
-from tia.models import Instrument, MarketState, PaperTrade, Signal, TradeEvent
+from tia.models import Instrument, MarketState, PaperTrade, ResearchRun, Signal, TradeEvent
 from tia.models import Strategy as StrategyRow
-from tia.risk import RiskDecision, size_position, trade_unit
-from tia.risk import fees as calc_fees
+from tia.risk import RiskDecision, size_vehicles
 from tia.scoring import score_candidate
 from tia.services.common import add_alert, instrument_info, to_utc
 from tia.services.options_service import spread_idea
 from tia.services.pipeline import Analysis
-from tia.strategies.base import StrategyContext
+from tia.strategies.base import ExitPolicy, StrategyContext
 from tia.strategies.registry import STRATEGIES
 
 log = logging.getLogger(__name__)
@@ -67,24 +66,32 @@ def session_day(market: str, ts: datetime) -> date:
     return cal.local_date(market, ts)
 
 
-def realized_pnl_today(session: Session, currency: str, market: str, now: datetime) -> float:
+def same_data(feed: str) -> list[str]:
+    """Sources sharing a paper account with `feed`: simulated and real-data trades are kept apart."""
+    return sorted(REAL_FEEDS) if is_real(feed) else [DataSource.SIMULATED]
+
+
+def realized_pnl_today(session: Session, currency: str, market: str, now: datetime, feed: str = DataSource.SIMULATED) -> float:
     day = session_day(market, now)
     s = cal.session_for(market, day)
     start = s.open_utc if s else now - timedelta(hours=12)
     total = session.scalar(
         select(func.sum(PaperTrade.net_pnl)).where(
-            PaperTrade.status == TradeStatus.CLOSED, PaperTrade.currency == currency, PaperTrade.exit_time >= start
+            PaperTrade.status == TradeStatus.CLOSED, PaperTrade.currency == currency, PaperTrade.exit_time >= start,
+            PaperTrade.exit_time <= now, PaperTrade.source.in_(same_data(feed)),
         )
     )
     return float(total or 0)
 
 
 def portfolio_check(session: Session, inst: Instrument, settings: Settings, now: datetime) -> str | None:
-    open_n = session.scalar(select(func.count()).select_from(PaperTrade).where(PaperTrade.status == TradeStatus.OPEN)) or 0
+    """Limits of the paper account the instrument's data belongs to (simulated or real)."""
+    open_n = session.scalar(select(func.count()).select_from(PaperTrade).where(
+        PaperTrade.status == TradeStatus.OPEN, PaperTrade.source.in_(same_data(inst.data_feed)))) or 0
     if open_n >= settings.risk.max_open_positions:
         return f"max open paper positions reached ({open_n}/{settings.risk.max_open_positions})"
     equity = equity_for(settings, inst.currency)
-    pnl = realized_pnl_today(session, inst.currency, inst.market, now)
+    pnl = realized_pnl_today(session, inst.currency, inst.market, now, inst.data_feed)
     limit = equity * settings.risk.daily_loss_limit_pct / 100
     if pnl <= -limit:
         return f"daily loss limit hit ({fmt_money(pnl, inst.currency)} vs limit -{fmt_money(limit, inst.currency)})"
@@ -121,9 +128,32 @@ def set_signal_status(session: Session, sig: Signal, status: str, reason: str, t
 
 
 # -- generation --------------------------------------------------------------------------------------
+def is_proven(session: Session, strategy_id: str, timeframe: str, params: dict[str, Any]) -> bool:
+    """True when the latest study of this strategy on this timeframe is APPROVED and the live parameters
+    are the ones it approved."""
+    run = session.scalars(
+        select(ResearchRun).where(ResearchRun.strategy_id == strategy_id, ResearchRun.timeframe == timeframe)
+        .order_by(ResearchRun.created_at.desc(), ResearchRun.id.desc()).limit(1)
+    ).first()
+    if run is None or run.verdict != "APPROVED":
+        return False
+    return all(params.get(k) == v for k, v in run.params.items())
+
+
+def signal_valid_until(market: str, ts: datetime, timeframe: str, settings: Settings) -> datetime:
+    """Intraday: a few bars. Daily (decided after the close, entered at the next open): until the next
+    session closes."""
+    if timeframe == "1d":
+        today = cal.session_for(market, cal.local_date(market, ts))
+        return cal.next_session(market, today.close_utc if today else ts).close_utc
+    return ts + timedelta(minutes=TF_MINUTES[timeframe] * (settings.signal_valid_bars + 1))
+
+
 def run_strategies(
     session: Session, inst: Instrument, analysis: Analysis, timeframe: str, settings: Settings,
+    late_reason: str | None = None,
 ) -> list[Signal]:
+    """`late_reason`: the bar arrived too late to act on; signals are stored as missed, without alerts."""
     frame = analysis.frame
     if frame.empty:
         return []
@@ -162,50 +192,84 @@ def run_strategies(
         )
         if dup or open_same:
             continue
-        sig = create_signal(session, inst, info, timeframe, ts, row, strat.name, strat.style, ctx, cand, settings)
+        sig = create_signal(session, inst, info, timeframe, ts, row, strat.name, strat.style, ctx, cand, settings,
+                            exit_policy=strat.exit_policy(ctx.params), late_reason=late_reason)
         created.append(sig)
     return created
 
 
 def create_signal(
     session: Session, inst: Instrument, info: Any, timeframe: str, ts: datetime, row: StrategyRow, strat_name: str,
-    style: str, ctx: StrategyContext, cand: Any, settings: Settings,
+    style: str, ctx: StrategyContext, cand: Any, settings: Settings, exit_policy: ExitPolicy | None = None,
+    late_reason: str | None = None,
 ) -> Signal:
-    if cand.target is None:
-        # Signals, paper trades and the UI store a fixed target; strategies managed by trailing stops or exit
-        # conditions only run in research until live mode supports their exit policies (V2 Stage C).
-        raise ValueError(f"{row.id} has no fixed target and cannot create live signals yet")
+    policy = exit_policy or ExitPolicy()
     score, breakdown = score_candidate(ctx, cand, style)
     equity = equity_for(settings, inst.currency)
-    risk = size_position(
-        cand.entry, cand.stop, trade_unit(inst.market, inst.lot_size), equity,
-        settings.risk.risk_per_trade_pct, settings.risk.max_risk_per_trade_pct,
+    # Without a fixed target, the option idea and the cost estimate use a 2R move as a yardstick
+    yardstick = cand.target if cand.target is not None else cand.entry + 2 * (cand.entry - cand.stop)
+    vehicles = size_vehicles(
+        inst.market, inst.instrument_type, inst.has_derivatives, inst.lot_size, timeframe, cand.direction,
+        cand.entry, cand.stop, yardstick, equity, settings.risk.risk_per_trade_pct, settings.risk.max_risk_per_trade_pct,
+        settings.fees,
     )
+    chosen = next((v for v in vehicles if v["ok"]), vehicles[0] if vehicles else None)
+    if chosen is None:
+        risk = RiskDecision(False, reason="no tradable vehicle")
+    elif chosen["ok"]:
+        risk = RiskDecision(True, chosen["qty"], chosen["lots"] or 0, chosen["risk_amount"], chosen["risk_pct"])
+    else:
+        risk = RiskDecision(False, risk_amount=chosen["risk_amount"], risk_pct=chosen["risk_pct"],
+                            reason=f"{chosen['label']}: {chosen['reason']}")
     port = portfolio_check(session, inst, settings, ts)
     if risk.ok and port:
         risk = RiskDecision(False, risk.qty, risk.lots, risk.risk_amount, risk.risk_pct, port)
-    idea = spread_idea(session, inst, cand.direction, cand.target, ts) if inst.has_derivatives else None
-    f = settings.fees
-    est_costs = calc_fees(inst.market, cand.entry, cand.target, risk.qty, f.in_flat_per_order, f.in_bps_turnover,
-                          f.us_flat_per_order, f.us_bps_turnover) if risk.ok else None
-    text = explain_signal(strat_name, info, timeframe, cand, score, breakdown, risk, ctx.htf_trend, idea, est_costs)
+    idea = spread_idea(session, inst, cand.direction, yardstick, ts) if inst.has_derivatives else None
+    est_costs = chosen["est_costs"] if risk.ok and chosen else None
+    size_text = None
+    if chosen and risk.ok:
+        size_text = (f"{chosen['label']}, {chosen['lots']} lot{'s' if chosen['lots'] != 1 else ''} ({chosen['qty']} qty)"
+                     if chosen["vehicle"] == "FUTURES" else f"{chosen['label']}, {chosen['qty']} shares")
+    text = explain_signal(strat_name, info, timeframe, cand, score, breakdown, risk, ctx.htf_trend, idea, est_costs,
+                          size_text=size_text)
+    skipped = [v for v in vehicles if not v["ok"] and v is not chosen]
+    if risk.ok and skipped:
+        text += " " + " ".join(f"{v['label']} does not fit: {v['reason']}." for v in skipped)
+    if cand.target is None or not policy.use_target or policy.trail_atr or policy.exit_on_signal or policy.max_bars:
+        text += f" Exit rules: {policy.describe()}."
+    proven = is_proven(session, row.id, timeframe, ctx.params)
+    real = inst.data_feed != DataSource.SIMULATED
+    if real and not proven:
+        text += " Unproven: this strategy has not passed the research tests on real data (Research tab)."
     status = SignalStatus.ACTIVE if risk.ok else SignalStatus.REJECTED
-    valid_until = ts + timedelta(minutes=TF_MINUTES[timeframe] * (settings.signal_valid_bars + 1))
+    reason = None if risk.ok else risk.reason
+    if late_reason and risk.ok:
+        status, reason = SignalStatus.EXPIRED, f"missed: {late_reason}"
+    valid_until = signal_valid_until(inst.market, ts, timeframe, settings)
     sig = Signal(
         instrument_id=inst.id, strategy_id=row.id, strategy_version=row.version, timeframe=timeframe, ts=ts,
-        direction=cand.direction, entry_price=cand.entry, stop_loss=cand.stop, target_price=cand.target,
+        direction=cand.direction, entry_price=cand.entry, stop_loss=cand.stop,
+        target_price=cand.target if policy.use_target else None,
         suggested_qty=risk.qty if risk.ok else 0, risk_amount=risk.risk_amount, score=score,
         score_breakdown={**breakdown, "facts": {k: _jsonable(v) for k, v in cand.facts.items()}},
-        explanation=text, options_idea=idea, status=status, status_reason=None if risk.ok else risk.reason,
+        explanation=text, options_idea=idea, status=status, status_reason=reason,
         valid_until=valid_until, source=inst.data_feed, created_at=ts, updated_at=ts,
+        params=dict(ctx.params), exit_policy=policy.to_dict(), proven=proven,
+        vehicle=chosen["vehicle"] if chosen and risk.ok else None, vehicles=vehicles,
     )
     session.add(sig)
     session.flush()
     session.add(TradeEvent(signal_id=sig.id, ts=ts, event_type=f"SIGNAL_{status}", message=text[:500]))
-    notify = risk.ok and settings.alerts.notify_new_signals and score >= settings.alerts.min_score
-    title = f"{cand.direction} {inst.symbol} · {strat_name}" if risk.ok else f"Rejected {cand.direction} {inst.symbol}"
+    if status == SignalStatus.EXPIRED:  # missed: recorded for the history, no alert
+        return sig
+    notify = (risk.ok and settings.alerts.notify_new_signals and score >= settings.alerts.min_score
+              and (proven or not real or settings.alerts.notify_unproven))
+    label = "" if proven or not real else " (unproven)"
+    title = (f"{cand.direction} {inst.symbol} · {strat_name}{label}" if risk.ok
+             else f"Rejected {cand.direction} {inst.symbol}")
+    tgt = f"TGT {cand.target:.2f}" if sig.target_price is not None else "trailing exit"
     body = (
-        f"Entry {cand.entry:.2f} · SL {cand.stop:.2f} · TGT {cand.target:.2f} · score {score:.0f}"
+        f"Entry {cand.entry:.2f} · SL {cand.stop:.2f} · {tgt} · score {score:.0f}"
         if risk.ok else (risk.reason or "risk check failed")
     )
     add_alert(session, AlertLevel.SIGNAL if risk.ok else AlertLevel.WARNING, title, body, "signal", sig.id, notify)

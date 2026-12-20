@@ -278,9 +278,9 @@ def test_research_api(research_db, monkeypatch):
         assert strategies["pullback_uptrend"]["research"]["verdict"] == st["verdict"]
         assert strategies["trend_breakout"]["research"] is None
         assert c.get("/api/research/runs/999").status_code == 404
-        # research-only strategies cannot be switched on for live signals yet
-        assert c.patch("/api/strategies/trend_following", json={"enabled": True}).status_code == 400
-        assert strategies["trend_following"]["paper_ready"] is False and strategies["trend_following"]["enabled"] is False
+        # daily strategies start disabled; the paper engine can run their exit rules, so they can be enabled
+        assert strategies["trend_following"]["paper_ready"] is True and strategies["trend_following"]["enabled"] is False
+        assert c.patch("/api/strategies/trend_following", json={"enabled": True}).status_code == 200
 
 
 def test_backtest_rejects_timeframes_the_strategy_does_not_use(research_db):
