@@ -1,4 +1,4 @@
-# Architecture notes — Trade Intelligence AI v1.0
+# Architecture notes — Trade Intelligence AI
 
 These notes explain how the app is built and why. Read them before you change the data flow, the schema
 or a strategy. The [README](../README.md) covers how to run, test and build the app.
@@ -56,8 +56,9 @@ never sees a half-processed bar. If the provider raises an error, the loop retri
 backoff and shows *"Data feed unavailable – retrying in Ns…"*.
 
 **No lookahead.** A signal on bar *t* uses data up to and including the close of *t*. Its entry is
-filled at the open of *t+1*. `services/backtest.py` replays history with the same strategy code and the
-same `execution.py` rules, bar by bar, so live paper results and backtests can be compared directly.
+filled at the open of *t+1*. Backtests and research replay history through `research/engine.py`, with the
+same strategy code and the same `execution.py` rules, so live paper results and backtests can be compared
+directly.
 
 ### Real market data (V2 Stage A)
 
@@ -79,6 +80,33 @@ same `execution.py` rules, bar by bar, so live paper results and backtests can b
    (recent gaps, a session missing most bars, bars on closed days) and *info* notes (old holiday-rule
    differences, single skipped bars, no volume).
 
+### Research (V2 Stage B)
+
+`research/` answers "does this strategy have an edge on real data?" without touching the live loop:
+
+1. **`engine.prepare`** loads an instrument's real bars for one timeframe and analyses them once: the
+   indicator frame, patterns, the daily trend known before each session, bars left in each session (rounded
+   up, because the session's last bar can be short), and each bar's exchange-local date.
+2. **`engine.entries`** collects the strategy's entry signals over the whole history. A per-bar strategy is
+   called on a frame truncated at each bar. A `VectorStrategy` computes causal arrays for the whole series in
+   one pass, and its live `evaluate` reads the last row of the same arrays. `tests/test_research.py` checks
+   that both give the same answer at every bar.
+3. **`engine.simulate`** holds one position per instrument. It fills at the next open and voids the entry if
+   the open gaps through the stop. Each bar, in order: a pending exit fills at the open, then the stop or
+   target (`execution.check_exit`), then the session-end square-off. The trade is marked at the close and the
+   trailing stop updated; an exit condition or the time limit then sets an exit for the next open. Results
+   are in R (profit ÷ planned risk) net of fees, with a mark-to-market path for daily equity.
+4. **`study.run_study`** runs every parameter set of the strategy's `research_grid` on every LIVE
+   instrument, splits by date (daily: 2019-01-01; hourly: the middle date) and picks the set with the best
+   in-sample Sharpe ratio. It then computes the out-of-sample statistics, the buy-and-hold baseline, the
+   random-entry test (`engine.outcome_table`: the R of an entry at every eligible bar with the same stops and
+   exits) and the deflated Sharpe ratio (`metrics.py`), and applies the gates.
+5. The report is stored in `research_runs` (`POST /api/research` runs it in a background thread; `tia research`
+   runs it in the terminal), and the Research tab displays it.
+
+`services/backtest.py` is a thin layer over the same engine: currency sizing, fees in money, the score of
+each trade, and the existing output format.
+
 ## 3. Database tables
 
 All timestamps are stored in **UTC**. A bar's `ts` is its **start** time. Prices use the `Money`
@@ -99,6 +127,7 @@ column type (see §6).
 | `paper_trades` | Simulated positions: entry/exit price and time, quantity, fees, gross and net P&L, exit reason (STOP / TARGET / SESSION_END / MANUAL, or END_OF_DATA in backtests). |
 | `trade_events` | Audit log for signals and trades: created, filled, canceled, expired, exited, with a message. |
 | `strategy_performance` | Metrics per strategy version, currency and run type (PAPER or BACKTEST): trades, wins/losses, win rate, net P&L, profit factor, average R, max drawdown, and in `details` the equity curve and results by score bucket. Each backtest is one row, with `is_tentative` set unless the data was HISTORICAL. P&L is never summed across currencies. |
+| `research_runs` | One strategy study: strategy and version, timeframe, verdict (APPROVED / NOT_APPROVED / INSUFFICIENT), the chosen parameters, a `summary` of gates and headline numbers for lists, and the full `report` (per-instrument and per-parameter tables, equity curves, assumptions). |
 | `ingestion_runs` | One row per ingestion or import job: provider, kind, rows inserted/updated, status and error. |
 | `alerts` | UI notifications (new signal, fill, exit, feed problems). The UI reads them incrementally. |
 | `app_state` | Key/value state that has to survive restarts, such as the simulation clock. |
@@ -122,7 +151,7 @@ place. `tests/test_migrations.py` upgrades and downgrades a database that alread
 | `providers/` | `MarketDataProvider` interface (`instruments`, `history`, `bars_since`), `SimulatedProvider`, and `YahooProvider` (ticker mapping, normalization, completed bars only; the download function is injectable, so tests run offline). A broker feed implements the same interface. |
 | `analytics/` | Pure functions on DataFrames: `indicators.py`, `patterns.py`, `market_state.py`, and `analyze.py`, which runs all three. They have no database access, so they are easy to test and the backtester reuses them. |
 | `options/` | Black-Scholes price, Greeks and implied volatility; expiry calendars; synthetic chains with a volatility smile. |
-| `strategies/` | `Strategy` base class and the two rule sets; `registry.py` syncs them into the `strategies` table. |
+| `strategies/` | `Strategy` base class (timeframes it runs on, research timeframes and grid, `ExitPolicy`), `VectorStrategy` for whole-series rules, the four rule sets, and `registry.py`, which syncs them into the `strategies` table. Strategies with `paper_ready = False` (exits the paper engine cannot manage yet) are research-only. |
 | `scoring.py` | The 0–100 score (§5). |
 | `risk.py` | Position sizing, fee estimate, portfolio limits. |
 | `execution.py` | Fill and exit rules shared by paper trading and backtests. |
@@ -133,7 +162,8 @@ place. `tests/test_migrations.py` upgrades and downgrades a database that alread
 | `services/signals.py` | Signal generation, lifecycle and portfolio checks. |
 | `services/paper.py` | Paper orders and trades. |
 | `services/options_service.py` | Option snapshots, latest chain with PCR and max pain, spread idea for a signal. |
-| `services/performance.py`, `services/backtest.py` | Metrics, and the bar-by-bar backtester. |
+| `services/performance.py`, `services/backtest.py` | Metrics, and the single-instrument backtester (on the research engine). |
+| `research/engine.py`, `research/metrics.py`, `research/study.py` | Shared simulation engine; Sharpe, drawdown, random-entry test, deflated Sharpe, buy & hold; the study runner, gates and background job. |
 | `services/feed.py` | `FeedEngine`: the simulation clock and the per-bar loop. |
 | `api/` | FastAPI routes under `/api` and request schemas. Interactive docs at `/docs`. |
 
@@ -200,15 +230,25 @@ never to choose trades.
 - **Versioned calculations.** Indicator, pattern and market-state rows carry a version string, and a
   strategy's version increases when its parameters change, so every stored signal can be traced to the
   exact rules that produced it.
+- **Research measures in R and pools instruments.** R makes NSE and US results comparable without
+  currency conversion, and pooling 12 instruments gives enough trades for the statistics. The split is a
+  single date, chosen once; the out-of-sample period is read once, for the chosen parameter set only.
+  Hourly history is too short (2 years) for walk-forward windows.
+- **Gates before alerts.** A strategy has to beat random entries with its own exits (so the exits and the
+  market's drift get no credit) and buy & hold on a risk-adjusted basis, and its in-sample Sharpe ratio is
+  deflated for the number of parameter sets tried. Results, including failures, are stored and shown.
 - **Same execution rules for paper and backtest.** Entry at the next bar's open plus slippage. If the bar
   gaps through the stop, the exit is at the open. If one bar touches both the stop and the target, the
   stop is assumed (conservative).
 
 ## 7. Adding things
 
-- **A strategy:** subclass `Strategy` in `tia/strategies/`, define `id`, `name`, `description`,
-  `style`, `default_params` and `evaluate(ctx) -> SignalCandidate | None`, register it in `registry.py`, and add a
-  test that builds bars by hand (see `tests/test_strategies_backtest.py`).
+- **A strategy:** subclass `Strategy` (bar by bar) or `VectorStrategy` (whole series, faster for research)
+  in `tia/strategies/`. Define `id`, `name`, `description`, `style`, `default_params`, `timeframes`,
+  `research_timeframes`, `research_grid`, and `evaluate(ctx)` or `signals(frame, params)`. Override
+  `exit_policy` if it needs more than a fixed stop and target. Register it in `registry.py`, add a test that
+  builds bars by hand (see `tests/test_strategies_backtest.py`, `tests/test_research.py`), then run
+  `tia research`.
 - **A data provider:** implement `MarketDataProvider`. Store its credentials in the macOS Keychain (for
   example with the `keyring` package), never in `settings.json`. Respect its rate limits with
   `RateLimiter`, and give its instruments `data_feed = LIVE`.

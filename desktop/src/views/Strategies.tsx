@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { get, patch, type StrategyInfo } from "../api";
 import { Chip, Panel } from "../components/ui";
+import { VerdictChip } from "./Research";
 import { usePoll } from "../hooks";
 
 export function Strategies() {
@@ -37,10 +38,23 @@ function StrategyCard({ s, onSaved }: { s: StrategyInfo; onSaved: () => void }) 
 
   return (
     <Panel
-      title={<>{s.name} <span className="faint mono">v{s.version}</span> <Chip kind={s.enabled ? "OPEN" : ""}>{s.enabled ? "ENABLED" : "DISABLED"}</Chip></>}
-      actions={<button className={`btn small ${s.enabled ? "" : "primary"}`} onClick={() => save({ enabled: !s.enabled })}>{s.enabled ? "Disable" : "Enable"}</button>}
+      title={<>{s.name} <span className="faint mono">v{s.version}</span>{" "}
+        {s.paper_ready
+          ? <Chip kind={s.enabled ? "OPEN" : ""}>{s.enabled ? "ENABLED" : "DISABLED"}</Chip>
+          : <Chip kind="sim">RESEARCH ONLY</Chip>}</>}
+      actions={s.paper_ready
+        ? <button className={`btn small ${s.enabled ? "" : "primary"}`} onClick={() => save({ enabled: !s.enabled })}>{s.enabled ? "Disable" : "Enable"}</button>
+        : <span className="faint" title="Its trailing-stop and exit-condition rules need the paper engine of V2 Stage C">Live signals after Stage C</span>}
     >
       <p className="muted" style={{ marginTop: 0, maxWidth: 900 }}>{s.description}</p>
+      <p className="faint" style={{ marginTop: -4 }}>
+        Runs on {s.timeframes.join(", ")}.{" "}
+        {s.research ? (
+          <>Latest research ({s.research.timeframe}, {s.research.instruments} instruments): <VerdictChip v={s.research.verdict} />{" "}
+            {s.research.gates_passed}/{s.research.gates_total} gates · out of sample {s.research.oos_trades ?? 0} trades,
+            avg {s.research.oos_avg_r ?? "—"} R. <a href="#research">Open Research</a></>
+        ) : <>Not researched yet: see the Research tab.</>}
+      </p>
       <div className="form-grid">
         {Object.entries(params).map(([k, v]) => (
           <label key={k} className={typeof v === "boolean" ? "check" : "field"}>

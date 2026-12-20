@@ -6,12 +6,13 @@ import { beep, notify } from "./notify";
 import { Dashboard } from "./views/Dashboard";
 import { Options } from "./views/Options";
 import { Performance } from "./views/Performance";
+import { Research } from "./views/Research";
 import { Settings as SettingsView } from "./views/Settings";
 import { Signals } from "./views/Signals";
 import { Strategies } from "./views/Strategies";
 import { Trades } from "./views/Trades";
 
-type View = "dashboard" | "signals" | "options" | "trades" | "performance" | "strategies" | "settings";
+type View = "dashboard" | "signals" | "options" | "trades" | "performance" | "research" | "strategies" | "settings";
 
 const NAV: { id: View; label: string }[] = [
   { id: "dashboard", label: "Dashboard" },
@@ -19,6 +20,7 @@ const NAV: { id: View; label: string }[] = [
   { id: "options", label: "Options chain" },
   { id: "trades", label: "Paper trades" },
   { id: "performance", label: "Performance" },
+  { id: "research", label: "Research" },
   { id: "strategies", label: "Strategies" },
   { id: "settings", label: "Settings & data" },
 ];
@@ -40,6 +42,11 @@ export default function App() {
     setViewState(v);
     window.history.replaceState(null, "", `#${v}`);
   };
+  useEffect(() => {
+    const onHash = () => setViewState(viewFromHash()); // in-app links such as <a href="#research">
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   const [selected, setSelected] = useState<number | null>(null);
   const [openSignal, setOpenSignal] = useState<number | null>(signalFromHash);
   const status = usePoll<Status>(() => get("/status"), 1500);
@@ -122,6 +129,7 @@ export default function App() {
         {view === "options" && <Options watch={watch.data} tick={tick} />}
         {view === "trades" && <Trades tick={tick} />}
         {view === "performance" && <Performance tick={tick} />}
+        {view === "research" && <Research />}
         {view === "strategies" && <Strategies />}
         {view === "settings" && <SettingsView onSaved={() => { settings.refresh(); watch.refresh(); }} />}
       </main>

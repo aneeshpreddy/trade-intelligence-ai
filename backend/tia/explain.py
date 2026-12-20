@@ -31,11 +31,15 @@ def explain_signal(
     est_costs: float | None = None,
 ) -> str:
     c = inst.currency
-    rr = abs(cand.target - cand.entry) / cand.risk_per_unit if cand.risk_per_unit else 0
+    if cand.target is not None:
+        rr = abs(cand.target - cand.entry) / cand.risk_per_unit if cand.risk_per_unit else 0
+        plan = f"Plan: stop {fmt_money(cand.stop, c)}, target {fmt_money(cand.target, c)} ({rr:.1f}R)."
+    else:
+        plan = f"Plan: initial stop {fmt_money(cand.stop, c)}, no fixed target (the exit rules manage the trade)."
     lines = [
         f"{cand.direction} {inst.symbol} near {fmt_money(cand.entry, c)} on the {timeframe} chart ({strategy_name}).",
         "Why: " + "; ".join(cand.reasons) + ".",
-        f"Plan: stop {fmt_money(cand.stop, c)}, target {fmt_money(cand.target, c)} ({rr:.1f}R).",
+        plan,
     ]
     if risk.ok:
         unit = "lots" if inst.market == "IN" else "shares"

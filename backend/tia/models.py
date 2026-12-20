@@ -343,6 +343,23 @@ class StrategyPerformance(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class ResearchRun(Base):
+    """One strategy study (tia/research/study.py): verdict, headline numbers and the full report."""
+
+    __tablename__ = "research_runs"
+    __table_args__ = (Index("ix_research_strategy_created", "strategy_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    strategy_id: Mapped[str] = mapped_column(ForeignKey("strategies.id"))
+    strategy_version: Mapped[int] = mapped_column(Integer)
+    timeframe: Mapped[str] = mapped_column(String(4))
+    verdict: Mapped[str] = mapped_column(String(16))  # APPROVED / NOT_APPROVED / INSUFFICIENT
+    params: Mapped[dict[str, Any]] = mapped_column(JSON)
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON)
+    report: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class Alert(Base):
     __tablename__ = "alerts"
 

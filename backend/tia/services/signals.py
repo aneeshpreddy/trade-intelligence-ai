@@ -9,6 +9,7 @@ auto-paper setting) places a paper order.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -46,7 +47,8 @@ def bars_left_in_session(market: str, ts: datetime, timeframe: str) -> int | Non
     s = cal.session_containing(market, ts)
     if s is None:
         return 0
-    return int((s.close_utc - ts) / timedelta(minutes=TF_MINUTES[timeframe])) - 1
+    # ceil: the last bar of a session can be shorter than the timeframe (NSE's 15:15 hourly bar is 15 min)
+    return math.ceil((s.close_utc - ts) / timedelta(minutes=TF_MINUTES[timeframe])) - 1
 
 
 def htf_trend(session: Session, inst_id: int, market: str, ts: datetime) -> tuple[str | None, float | None]:
@@ -133,7 +135,7 @@ def run_strategies(
     created: list[Signal] = []
     for row in session.scalars(select(StrategyRow).where(StrategyRow.enabled.is_(True))):
         strat = STRATEGIES.get(row.id)
-        if strat is None:
+        if strat is None or not strat.paper_ready or timeframe not in strat.timeframes:
             continue
         ctx = StrategyContext(
             frame=frame, patterns_by_pos=pbp, instrument=info, timeframe=timeframe,
@@ -169,6 +171,10 @@ def create_signal(
     session: Session, inst: Instrument, info: Any, timeframe: str, ts: datetime, row: StrategyRow, strat_name: str,
     style: str, ctx: StrategyContext, cand: Any, settings: Settings,
 ) -> Signal:
+    if cand.target is None:
+        # Signals, paper trades and the UI store a fixed target; strategies managed by trailing stops or exit
+        # conditions only run in research until live mode supports their exit policies (V2 Stage C).
+        raise ValueError(f"{row.id} has no fixed target and cannot create live signals yet")
     score, breakdown = score_candidate(ctx, cand, style)
     equity = equity_for(settings, inst.currency)
     risk = size_position(

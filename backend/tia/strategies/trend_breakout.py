@@ -15,6 +15,7 @@ class TrendBreakout(Strategy):
         "20-bar average. Stop is a multiple of ATR; target is a fixed reward:risk multiple."
     )
     version = 1
+    research_grid = {"lookback": [10, 20, 40], "atr_stop_mult": [1.0, 1.5, 2.0]}
     default_params = {
         "lookback": 20,
         "adx_min": 20.0,

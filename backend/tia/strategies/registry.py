@@ -7,10 +7,14 @@ from sqlalchemy.orm import Session
 from tia.models import Strategy as StrategyRow
 from tia.strategies.base import Strategy
 from tia.strategies.pattern_reversal import PatternReversal
+from tia.strategies.pullback_uptrend import PullbackUptrend
 from tia.strategies.trend_breakout import TrendBreakout
+from tia.strategies.trend_following import TrendFollowing
 from tia.types import utcnow
 
-STRATEGIES: dict[str, Strategy] = {s.id: s for s in (TrendBreakout(), PatternReversal())}
+STRATEGIES: dict[str, Strategy] = {
+    s.id: s for s in (TrendBreakout(), PatternReversal(), TrendFollowing(), PullbackUptrend())
+}
 
 
 def get_strategy(strategy_id: str) -> Strategy:
@@ -28,9 +32,11 @@ def sync_strategies(session: Session) -> None:
         if row is None:
             session.add(StrategyRow(
                 id=s.id, name=s.name, description=s.description, parameters_json=dict(s.default_params),
-                version=s.version, enabled=True,
+                version=s.version, enabled=s.enabled_by_default,
             ))
         else:
+            if not s.paper_ready and row.enabled:
+                row.enabled = False  # research-only strategies never send live signals
             merged = {**s.default_params, **{k: v for k, v in row.parameters_json.items() if k in s.default_params}}
             if merged != row.parameters_json or row.name != s.name or row.description != s.description:
                 row.parameters_json, row.name, row.description = merged, s.name, s.description

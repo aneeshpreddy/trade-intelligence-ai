@@ -23,6 +23,11 @@ def main() -> None:
     sy.add_argument("keys", nargs="*", help="instrument keys (default: the watchlist)")
     sy.add_argument("--timeframes", default="1d,1h,5m")
     sy.add_argument("--full", action="store_true", help="re-fetch whole windows to repair gaps")
+    rs = sub.add_parser("research", help="test a strategy on all real data (in-sample / out-of-sample, gates)")
+    rs.add_argument("strategy")
+    rs.add_argument("--timeframe", default="1d")
+    rs.add_argument("--no-save", action="store_true", help="print the report without storing it")
+    rs.add_argument("--json", action="store_true", help="print the full report as JSON")
     qa = sub.add_parser("quality", help="report coverage and gaps of the real market data")
     qa.add_argument("--json", action="store_true")
     args = ap.parse_args()
@@ -51,6 +56,18 @@ def main() -> None:
             print("  problem:", e)
         if st.state != "DONE":
             raise SystemExit(1)
+    elif args.cmd == "research":
+        from tia.migrate import upgrade_head
+        from tia.research.study import run_study, save
+
+        upgrade_head()
+        rep = run_study(args.strategy, args.timeframe, progress=lambda m: print("  " + m, flush=True))
+        if not args.no_save:
+            rep["id"] = save(rep)
+        if args.json:
+            print(json.dumps(rep, indent=2, default=str))
+            return
+        print_research(rep)
     elif args.cmd == "quality":
         from tia.db import session_scope
         from tia.migrate import upgrade_head
@@ -91,6 +108,26 @@ def main() -> None:
             r.pop("trades")
             r.pop("equity_curve")
             print(json.dumps(r, indent=2, default=str))
+
+
+def print_research(rep: dict) -> None:
+    def fmt(x: object) -> str:
+        return "—" if x is None else (f"{x:.3f}" if isinstance(x, float) else str(x))
+
+    print(f"\n{rep['strategy_name']} on {rep['timeframe']}: {rep['verdict']}")
+    print(f"  {rep['instruments']} instruments, {rep['period']['from']} → {rep['period']['to']}, "
+          f"out of sample from {rep['split_date']}")
+    print(f"  chosen parameters: {rep['params']}  ({rep['exit_policy']})")
+    for seg in ("is", "oos"):
+        m = rep[seg]
+        print(f"  {seg.upper():3} trades {m['trades']:5}  win {fmt(m['win_rate'])}  avg R {fmt(m['avg_r'])}  "
+              f"PF {fmt(m['profit_factor'])}  Sharpe {fmt(m['sharpe'])}  max DD {fmt(m['max_drawdown'])}")
+    print(f"  buy & hold Sharpe: IS {fmt(rep['buy_hold']['is']['sharpe'])}  OOS {fmt(rep['buy_hold']['oos']['sharpe'])}")
+    print(f"  2x costs OOS: avg R {fmt(rep['cost_stress']['avg_r'])}  PF {fmt(rep['cost_stress']['profit_factor'])}")
+    for g in rep["gates"]:
+        print(f"  [{'pass' if g['passed'] else 'FAIL'}] {g['label']}: {g['value']}")
+    for s in rep["skipped"]:
+        print("  skipped:", s)
 
 
 if __name__ == "__main__":

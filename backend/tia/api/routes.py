@@ -14,7 +14,14 @@ from sqlalchemy.orm import Session
 from tia import market_calendar as cal
 from tia.analytics.analyze import analyze_frame
 from tia.analytics.patterns import confirmation
-from tia.api.schemas import BacktestRequest, DataSyncRequest, SignalAction, StrategyUpdate, WatchlistUpdate
+from tia.api.schemas import (
+    BacktestRequest,
+    DataSyncRequest,
+    ResearchRequest,
+    SignalAction,
+    StrategyUpdate,
+    WatchlistUpdate,
+)
 from tia.catalog import spec_for
 from tia.config import Settings, load_settings, save_settings
 from tia.db import get_db, session_scope
@@ -28,12 +35,14 @@ from tia.models import (
     MarketPrice,
     MarketState,
     PaperTrade,
+    ResearchRun,
     Signal,
     StrategyPerformance,
     TechnicalIndicator,
     TradeEvent,
 )
 from tia.models import Strategy as StrategyRow
+from tia.research import study
 from tia.services import ingestion, market_data, paper, pipeline
 from tia.services.backtest import run_backtest
 from tia.services.common import load_bars
@@ -431,10 +440,15 @@ def strategies(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     for r in db.scalars(select(StrategyRow).order_by(StrategyRow.id)):
         code = STRATEGIES.get(r.id)
         counts = dict(db.execute(select(Signal.status, func.count()).where(Signal.strategy_id == r.id).group_by(Signal.status)).all())
+        latest = db.scalars(select(ResearchRun).where(ResearchRun.strategy_id == r.id)
+                            .order_by(desc(ResearchRun.created_at), desc(ResearchRun.id)).limit(1)).first()
         out.append({
             "id": r.id, "name": r.name, "description": r.description, "parameters": r.parameters_json,
             "defaults": code.default_params if code else {}, "version": r.version, "enabled": r.enabled,
             "style": code.style if code else None, "updated_at": r.updated_at, "signal_counts": counts,
+            "timeframes": list(code.timeframes) if code else [], "paper_ready": code.paper_ready if code else False,
+            "research_timeframes": list(code.research_timeframes) if code else [],
+            "research": _research_brief(latest) if latest else None,
         })
     return out
 
@@ -447,6 +461,8 @@ def update_strategy(strategy_id: str, body: StrategyUpdate) -> dict[str, Any]:
     with session_scope(write=True) as db:
         r = db.get(StrategyRow, strategy_id)
         assert r is not None
+        if body.enabled and not code.paper_ready:
+            raise HTTPException(400, f"{code.name} is research-only until paper trading supports its exit rules")
         if body.enabled is not None:
             r.enabled = body.enabled
         if body.parameters is not None:
@@ -514,6 +530,52 @@ def performance_detail(perf_id: int, db: Session = Depends(get_db)) -> dict[str,
     if p is None:
         raise HTTPException(404, "not found")
     return _perf_dict(p, with_details=True)
+
+
+# -- research ----------------------------------------------------------------------------------------
+def _research_brief(r: ResearchRun) -> dict[str, Any]:
+    oos = r.summary.get("oos", {})
+    return {"id": r.id, "strategy_id": r.strategy_id, "strategy_version": r.strategy_version, "timeframe": r.timeframe,
+            "verdict": r.verdict, "params": r.params, "created_at": r.created_at,
+            "gates_passed": sum(1 for g in r.summary.get("gates", []) if g.get("passed")),
+            "gates_total": len(r.summary.get("gates", [])),
+            "oos_trades": oos.get("trades"), "oos_avg_r": oos.get("avg_r"), "oos_profit_factor": oos.get("profit_factor"),
+            "oos_sharpe": oos.get("sharpe"), "instruments": r.summary.get("instruments")}
+
+
+@router.post("/research")
+def research_start(body: ResearchRequest) -> dict[str, Any]:
+    """Run a strategy study on all real data in the background (minutes for hourly data)."""
+    try:
+        started = study.RESEARCH.start(body.strategy_id, body.timeframe)
+    except KeyError as e:
+        raise HTTPException(404, "strategy not found") from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if not started:
+        raise HTTPException(409, "a study is already running")
+    return study.RESEARCH.status_dict()
+
+
+@router.get("/research/status")
+def research_status() -> dict[str, Any]:
+    return study.RESEARCH.status_dict()
+
+
+@router.get("/research/runs")
+def research_runs(strategy_id: str | None = None, limit: int = 50, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    q = select(ResearchRun).order_by(desc(ResearchRun.created_at), desc(ResearchRun.id)).limit(min(limit, 200))
+    if strategy_id:
+        q = q.where(ResearchRun.strategy_id == strategy_id)
+    return [_research_brief(r) for r in db.scalars(q)]
+
+
+@router.get("/research/runs/{run_id}")
+def research_run(run_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    r = db.get(ResearchRun, run_id)
+    if r is None:
+        raise HTTPException(404, "research run not found")
+    return {**_research_brief(r), "report": r.report}
 
 
 @router.post("/backtests")

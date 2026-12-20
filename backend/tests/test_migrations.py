@@ -39,6 +39,7 @@ def test_upgrade_and_downgrade_with_existing_rows(tmp_path):
     engine = make_engine(url)
     with engine.connect() as c:
         assert c.execute(text("SELECT has_intraday_volume FROM instruments WHERE id = 1")).scalar() == 1
+        assert c.execute(text("SELECT count(*) FROM research_runs")).scalar() == 0
         assert c.execute(text("SELECT count(*) FROM market_prices")).scalar() == 1
         assert c.execute(text("PRAGMA foreign_key_check")).fetchall() == []
         assert c.execute(text("SELECT count(*) FROM sqlite_master WHERE name LIKE '_alembic_tmp%'")).scalar() == 0

@@ -1,6 +1,7 @@
 # V2 plan — real data, tested strategies, live signals
 
-Status: **Stage A done** (2026-12-20): real data, archive, closure learning, quality report. Next: Stage B. Covers what V1 cannot do: real market data, strategies with evidence
+Status: **Stages A and B done** (2026-12-20): real data, then the research module, with every candidate
+tested. **No strategy passed the gates** (§4.1). Next: Stage C. Covers what V1 cannot do: real market data, strategies with evidence
 behind them, and live alerts. Orders stay manual: the app tells you about a setup; you decide and place
 it in your broker's app.
 
@@ -14,8 +15,8 @@ The app should only alert you on strategies that have earned it on real data. A 
 | Sample size | ≥ 100 trades pooled across instruments (daily strategies), ≥ 30 per instrument shown |
 | Profit after costs | profit factor ≥ 1.2 and positive average R |
 | Better than luck | beats random entries with the same exits and sizing in ≥ 95% of 1,000 shuffles |
-| Better than doing nothing clever | higher risk-adjusted return (Sharpe) than buy-and-hold, or similar return with clearly lower drawdown |
-| Not fragile | neighbouring parameter values also pass; works on most instruments, not one |
+| Better than doing nothing clever | higher risk-adjusted return (Sharpe ratio) than equal-weight buy-and-hold of the same instruments |
+| Not fragile | at least 2/3 of the parameter sets tried are profitable out of sample (results per instrument are shown) |
 | Multiple testing | every variant tried is counted; the reported Sharpe is deflated for it |
 
 If nothing passes, the app says so and keeps those strategies in paper mode. This is a real
@@ -107,7 +108,7 @@ account's 1–2% risk limit. Each signal will show sizing for the vehicles that 
 - India: synthetic, labelled "synthetic" everywhere, until Stage D.
 
 **3.8 Research module** (`tia/research/`, new table `research_runs`, new **Research** tab):
-walk-forward runner over many instruments, costs included, baselines (buy-and-hold, random entries),
+a single-split runner over many instruments, costs included, baselines (buy-and-hold, random entries),
 deflated Sharpe, parameter-stability grid, and a report card with pass/fail for each gate in §1.
 Only approved strategy versions send live alerts by default; others can be switched on but are labelled
 *unproven*.
@@ -127,17 +128,39 @@ Candidates with published or long-standing evidence, to be **tested, not assumed
 | 5 | Defined-risk option selling (volatility risk premium) | daily, US first | Well documented, but with tail risk | Needs the option snapshot history from 3.7 |
 
 **Protocol:** tune only on the in-sample period (daily: up to 2018), test once on out-of-sample
-(2019 onward). For hourly data: walk-forward in 6-month windows. Instruments: NIFTY, BANKNIFTY,
-6–10 large NSE stocks, SPY, QQQ, and large US stocks. Every run is stored with its parameters, data
-range and version, so results can be reproduced.
+(2019 onward). For hourly data: a single split at the middle date (two years of history is too short for
+walk-forward windows). Instruments: NIFTY, BANKNIFTY, RELIANCE, HDFCBANK, INFY, TCS, SPY, QQQ, AAPL,
+NVDA, MSFT, TSLA. Every run is stored with its parameters, data range and version, so results can be
+reproduced.
+
+### 4.1 Results (Stage B, 2026-12-20)
+
+| Strategy | TF | OOS trades | OOS avg R | OOS PF | OOS Sharpe | B&H Sharpe | Random-entry p | Deflated Sharpe | Gates |
+|---|---|---|---|---|---|---|---|---|---|
+| 1. Trend Following | 1d | 256 | +0.35 | 2.20 | 0.96 | 1.28 | 0.011 | 0.949 | 4/6 |
+| 2. Pullback in Uptrend | 1d | 404 | +0.07 | 1.60 | 0.82 | 1.28 | 0.003 | 0.999 | 5/6 |
+| 3. Trend Breakout (V1) | 1d | 258 | +0.08 | 1.14 | 0.30 | 1.28 | 0.22 | 0.05 | 2/6 |
+| 3. Pattern Reversal (V1) | 1d | 61 | −0.15 | 0.82 | −0.22 | 1.28 | 0.75 | 0.54 | 0/6 |
+| 3. Trend Breakout (V1) | 1h | 372 | −0.08 | 0.85 | −0.96 | 0.37 | 0.13 | 0.00 | 1/6 |
+| 3. Pattern Reversal (V1) | 1h | 32 | −0.17 | 0.42 | −1.30 | 0.37 | 0.90 | 0.22 | 0/6 |
+
+- The V1 rules have no edge: they lose out of sample on hourly data and are indistinguishable from random
+  entries.
+- Candidates 1 and 2 time their entries better than chance (p ≤ 0.011) and stay profitable out of sample,
+  even at twice the modelled costs. But they earn less per unit of risk than holding the same instruments,
+  which is the gate they fail. Their correlation with buy & hold is 0.51 and 0.26, so a later question
+  is whether they improve a portfolio that also holds the index. That needs its own pre-registered test,
+  not a relaxed gate.
+- Consequence for Stage C: no strategy is approved for live alerts. Live mode will still run, with every
+  signal labelled *unproven*, so the paper record on live data can begin.
 
 ## 5. Stages
 
 | Stage | Builds | Done when |
 |---|---|---|
 | **A. Real data** ✅ | YahooProvider, backfill and archive, data-quality checks, LIVE instruments, volume fallback, learned exchange closures, US early closes. Tests run offline against a fake Yahoo. | Done: 102k real bars for the watchlist; quality report in Settings and `tia quality`. |
-| **B. Research and strategies** | Exit policies, multi-timeframe strategies, candidates 1–3, research module and Research tab, cost model per vehicle. | Report cards for all candidates; you see which (if any) pass the gates. |
-| **C. Live mode** | Data-mode switch, wall-clock live loop, freshness monitor, live alerts for approved strategies, sizing by vehicle, real US option chains, sleep/wake catch-up. | The app runs a full trading day on live data, paper-trades approved signals, and alerts you. |
+| **B. Research and strategies** ✅ | Shared simulation engine with exit policies (trailing stop, exit condition, time limit), strategies declare their timeframes, candidates 1–3, research module, `research_runs`, Research tab and `tia research`. | Done: report cards for all six strategy/timeframe pairs; none passes (§4.1). |
+| **C. Live mode** | Data-mode switch, wall-clock live loop, freshness monitor, live alerts for approved strategies, exit policies in the paper engine (so candidates 1–2 can paper-trade), sizing and cost model by vehicle, real US option chains, sleep/wake catch-up. | The app runs a full trading day on live data, paper-trades approved signals, and alerts you. |
 | **D. Broker data (later, needs your account)** | Streaming prices from your broker (Upstox, Angel One, Zerodha Kite, Dhan or Fyers), real NSE option chains, keys in the Keychain. | Live NSE data no longer depends on Yahoo. |
 
 Out of scope: automatic real-order placement (needs SEBI's retail algo framework via a broker, and a long

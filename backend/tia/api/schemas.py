@@ -29,5 +29,10 @@ class DataSyncRequest(BaseModel):
     full: bool = Field(False, description="re-fetch the whole window Yahoo serves (repairs gaps); slower")
 
 
+class ResearchRequest(BaseModel):
+    strategy_id: str
+    timeframe: str = "1d"
+
+
 class SignalAction(BaseModel):
     reason: str | None = None

@@ -217,6 +217,95 @@ export interface StrategyInfo {
   style: string;
   updated_at: string;
   signal_counts: Record<string, number>;
+  timeframes: string[];
+  research_timeframes: string[];
+  paper_ready: boolean;
+  research: ResearchBrief | null;
+}
+
+export type Verdict = "APPROVED" | "NOT_APPROVED" | "INSUFFICIENT";
+
+export interface ResearchBrief {
+  id: number;
+  strategy_id: string;
+  strategy_version: number;
+  timeframe: string;
+  verdict: Verdict;
+  params: Record<string, number | boolean>;
+  created_at: string;
+  gates_passed: number;
+  gates_total: number;
+  oos_trades: number | null;
+  oos_avg_r: number | null;
+  oos_profit_factor: number | null;
+  oos_sharpe: number | null;
+  instruments: number | null;
+}
+
+export interface TradeStats {
+  trades: number;
+  win_rate: number | null;
+  avg_r: number | null;
+  total_r: number | null;
+  profit_factor: number | null;
+  avg_win_r: number | null;
+  avg_loss_r: number | null;
+}
+
+export interface SeriesStats {
+  sharpe: number | null;
+  annual_return: number | null;
+  max_drawdown: number | null;
+  volatility: number | null;
+}
+
+export interface Gate {
+  id: string;
+  label: string;
+  passed: boolean;
+  value: unknown;
+}
+
+export interface ResearchReport {
+  strategy_id: string;
+  strategy_name: string;
+  strategy_version: number;
+  timeframe: string;
+  verdict: Verdict;
+  params: Record<string, number | boolean>;
+  exit_policy: string;
+  split_date: string;
+  period: { from: string; to: string };
+  instruments: number;
+  skipped: string[];
+  gates: Gate[];
+  is: TradeStats & SeriesStats;
+  oos: TradeStats & SeriesStats;
+  buy_hold: { is: SeriesStats; oos: SeriesStats };
+  correlation_to_buy_hold: number | null;
+  permutation_p: number | null;
+  deflated_sharpe: number | null;
+  cost_stress: { avg_r: number | null; profit_factor: number | null };
+  equity: { strategy: { date: string; value: number }[]; buy_hold: { date: string; value: number }[]; buy_hold_scale: number };
+  per_instrument: { instrument: string; market: Market; bars: number; from: string; to: string; is: TradeStats; oos: TradeStats; exits: Record<string, number> }[];
+  grid: { params: Record<string, number | boolean>; chosen: boolean; is_sharpe: number | null; oos_sharpe: number | null; is: TradeStats; oos: TradeStats }[];
+  assumptions: string[];
+  created_at: string;
+}
+
+export interface ResearchRunFull extends ResearchBrief {
+  report: ResearchReport;
+}
+
+export interface ResearchStatus {
+  state: "IDLE" | "RUNNING" | "DONE" | "FAILED";
+  message: string;
+  strategy_id: string | null;
+  timeframe: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  run_id: number | null;
+  verdict: Verdict | null;
 }
 
 export interface PerfRun {

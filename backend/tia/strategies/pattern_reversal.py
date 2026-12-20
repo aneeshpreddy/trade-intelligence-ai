@@ -21,6 +21,7 @@ class PatternReversal(Strategy):
     )
     version = 1
     style = "reversal"
+    research_grid = {"min_strength": [35.0, 45.0, 55.0], "reward_risk": [1.5, 2.0, 3.0]}
     default_params = {
         "min_strength": 45.0,
         "rsi_long_max": 38.0,
