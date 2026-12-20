@@ -3,6 +3,9 @@
 //! Rust only hosts the webview and native features: it starts the local Python backend (unless one is
 //! already listening on 127.0.0.1:8000), keeps a menu-bar icon so monitoring continues with the window
 //! closed, and stops the backend it started when the app quits. All analysis lives in Python.
+//!
+//! Start at login (Settings) installs a macOS Launch Agent that runs the app with `--minimized`: it then
+//! starts in the menu bar only, with the window hidden, and monitoring runs in the background.
 
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -15,6 +18,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 const BACKEND_ADDR: &str = "127.0.0.1:8000";
+const MINIMIZED_ARG: &str = "--minimized";
 
 struct Backend(Mutex<Option<Child>>);
 
@@ -81,18 +85,28 @@ fn show_main(app: &AppHandle) {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent)
+                .arg(MINIMIZED_ARG)
+                .build(),
+        )
         .manage(Backend(Mutex::new(None)))
         .setup(|app| {
             let child = start_backend();
             *app.state::<Backend>().0.lock().expect("backend lock") = child;
+            // The window is created hidden; show it unless the app was started at login.
+            if !std::env::args().any(|a| a == MINIMIZED_ARG) {
+                show_main(app.handle());
+            }
 
             let show = MenuItem::with_id(app, "show", "Open Trade Intelligence", true, None::<&str>)?;
-            let note = MenuItem::with_id(app, "note", "Monitoring simulated markets", false, None::<&str>)?;
+            let note = MenuItem::with_id(app, "note", "Monitoring markets · paper trading only", false, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "Quit and stop monitoring", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &note, &sep, &quit])?;
             let mut tray = TrayIconBuilder::with_id("main")
-                .tooltip("Trade Intelligence AI (simulated data, paper only)")
+                .tooltip("Trade Intelligence AI (paper trading only, no real orders)")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {

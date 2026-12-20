@@ -9,7 +9,8 @@ A local macOS desktop app for F&O market analysis and **paper** trading signals 
 > (see [Research results](#research-results)).
 
 - **Desktop:** Tauri 2 + React 19 + TypeScript, charts by TradingView Lightweight Charts, native
-  notifications, and a menu-bar icon (closing the window keeps it running in the background).
+  notifications, and a menu-bar icon (closing the window keeps it running in the background). **Start at
+  login** (Settings → Running in the background) opens it hidden in the menu bar when you log in.
 - **Backend:** Python 3.12 + FastAPI on `127.0.0.1:8000` (loopback only, no auth), SQLite through
   SQLAlchemy 2 + Alembic, NumPy/Pandas analytics.
 - **Data:** two modes. A deterministic simulated market that follows real NSE and US session hours and

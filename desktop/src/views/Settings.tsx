@@ -4,6 +4,7 @@ import { Chip, Panel } from "../components/ui";
 import { usePoll } from "../hooks";
 import { ensurePermission, notify } from "../notify";
 import { RealData } from "./RealData";
+import { Background } from "./Background";
 import { Zerodha } from "./Zerodha";
 
 export function Settings({ onSaved }: { onSaved: () => void }) {
@@ -85,6 +86,8 @@ export function Settings({ onSaved }: { onSaved: () => void }) {
         </Panel>
 
         <Zerodha s={s} set={(b) => set("broker", b)} />
+
+        <Background />
 
         <Panel title="Watchlist">
           <div className="form-grid">

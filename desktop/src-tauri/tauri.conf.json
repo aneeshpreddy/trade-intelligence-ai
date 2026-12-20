@@ -19,7 +19,8 @@
         "minWidth": 1180,
         "minHeight": 720,
         "titleBarStyle": "Overlay",
-        "hiddenTitle": true
+        "hiddenTitle": true,
+        "visible": false
       }
     ],
     "security": {
@@ -28,9 +29,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "category": "Finance",
-    "shortDescription": "F&O market analysis and paper-trading signals (simulated data)",
+    "shortDescription": "F&O market analysis and paper-trading signals (no real orders)",
     "longDescription": "Local analysis of Indian and US markets: indicators, candlestick patterns, simulated option chains, rule-based signals and paper trading. No real orders are ever placed.",
     "icon": [
       "icons/32x32.png",
