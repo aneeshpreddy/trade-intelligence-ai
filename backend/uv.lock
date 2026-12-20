@@ -1885,10 +1885,6 @@ dependencies = [
     { name = "python-multipart" },
     { name = "sqlalchemy" },
     { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.optional-dependencies]
-yahoo = [
     { name = "yfinance" },
 ]
 
@@ -1910,9 +1906,8 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.9" },
     { name = "sqlalchemy", specifier = ">=2.0.30" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
-    { name = "yfinance", marker = "extra == 'yahoo'", specifier = ">=0.2.40" },
+    { name = "yfinance", specifier = ">=0.2.40" },
 ]
-provides-extras = ["yahoo"]
 
 [package.metadata.requires-dev]
 dev = [

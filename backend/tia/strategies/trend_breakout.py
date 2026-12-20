@@ -3,7 +3,7 @@ on above-average volume and with ADX showing a directional market."""
 
 from __future__ import annotations
 
-from tia.strategies.base import SignalCandidate, Strategy, StrategyContext, finite
+from tia.strategies.base import SignalCandidate, Strategy, StrategyContext, finite, has_volume
 
 
 class TrendBreakout(Strategy):
@@ -37,31 +37,33 @@ class TrendBreakout(Strategy):
             return None
         r = ctx.row()
         close, atr, adx, rsi = float(r.close), r.atr14, r.adx14, r.rsi14
-        vol_sma = r.volume_sma20
-        if not finite(atr, adx, rsi, vol_sma) or atr <= 0 or vol_sma <= 0:
+        if not finite(atr, adx, rsi) or atr <= 0:
             return None
+        with_volume = has_volume(r)  # NSE indices report no intraday volume: the volume filter is skipped
         highs, lows, closes = f["high"].to_numpy(float), f["low"].to_numpy(float), f["close"].to_numpy(float)
         i = ctx.i
         range_high = highs[i - n : i].max()
         range_low = lows[i - n : i].min()
         prev_range_high = highs[i - n - 1 : i - 1].max()
         prev_range_low = lows[i - n - 1 : i - 1].min()
-        vol_ratio = float(r.volume) / vol_sma
+        vol_ratio = float(r.volume) / float(r.volume_sma20) if with_volume else None
         facts = {
             "range_high": range_high, "range_low": range_low, "lookback": n, "volume_ratio": vol_ratio,
             "adx": float(adx), "rsi": float(rsi), "atr": float(atr), "trend_state": r.trend_state,
             "trend_score": float(r.trend_score),
         }
 
-        if adx < p["adx_min"] or vol_ratio < p["volume_mult"]:
+        if adx < p["adx_min"] or (vol_ratio is not None and vol_ratio < p["volume_mult"]):
             return None
+        vol_reason = (f"Volume {vol_ratio:.1f}x its 20-bar average" if vol_ratio is not None
+                      else "No volume data for this instrument: volume filter skipped")
 
         if close > range_high and closes[i - 1] <= prev_range_high and r.trend_state == "BULLISH" and rsi <= p["rsi_max_long"]:
             stop = close - p["atr_stop_mult"] * atr
             target = close + p["reward_risk"] * (close - stop)
             return SignalCandidate("LONG", close, stop, target, facts, [
                 f"Closed above the {n}-bar high ({range_high:.2f})",
-                f"Volume {vol_ratio:.1f}x its 20-bar average",
+                vol_reason,
                 f"Trend BULLISH (score {r.trend_score:.0f}), ADX {adx:.0f}",
             ])
         if (
@@ -72,7 +74,7 @@ class TrendBreakout(Strategy):
             target = close - p["reward_risk"] * (stop - close)
             return SignalCandidate("SHORT", close, stop, target, facts, [
                 f"Closed below the {n}-bar low ({range_low:.2f})",
-                f"Volume {vol_ratio:.1f}x its 20-bar average",
+                vol_reason,
                 f"Trend BEARISH (score {r.trend_score:.0f}), ADX {adx:.0f}",
             ])
         return None

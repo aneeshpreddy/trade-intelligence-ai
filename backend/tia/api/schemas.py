@@ -23,11 +23,10 @@ class BacktestRequest(BaseModel):
     params: dict[str, Any] | None = None
 
 
-class YahooImport(BaseModel):
-    symbol: str
-    exchange: str = "NSE"
-    period: str = Field("2y", description="yfinance period, e.g. 60d, 1y, 2y, max")
-    interval: str = Field("1d", description="1d or 5m (Yahoo keeps 5m data for ~60 days)")
+class DataSyncRequest(BaseModel):
+    keys: list[str] | None = Field(None, description="instrument keys such as NSE:NIFTY; default: the watchlist")
+    timeframes: list[str] = Field(default_factory=lambda: ["1d", "1h", "5m"])
+    full: bool = Field(False, description="re-fetch the whole window Yahoo serves (repairs gaps); slower")
 
 
 class SignalAction(BaseModel):

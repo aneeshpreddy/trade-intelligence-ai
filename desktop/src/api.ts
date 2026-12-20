@@ -76,6 +76,7 @@ export interface Instrument {
   data_feed: "SIMULATED" | "HISTORICAL" | "LIVE";
   is_active: boolean;
   has_derivatives: boolean;
+  has_intraday_volume?: boolean;
   bars?: number;
   on_watchlist?: boolean;
 }
@@ -304,4 +305,22 @@ export interface IngestionRun {
   id: number; provider: string; source: string; kind: string; instrument_id: number | null; timeframe: string | null;
   started_at: string; finished_at: string | null; status: string; rows_received: number; rows_inserted: number;
   error: string | null;
+}
+
+export interface QualityIssue { level: "warn" | "info"; text: string }
+
+export interface TfQuality {
+  timeframe: "1d" | "1h" | "5m"; bars: number; first?: string; last?: string; last_bar_age_min?: number;
+  status: "OK" | "CHECK" | "EMPTY"; issues: QualityIssue[];
+}
+
+export interface InstrumentQuality {
+  instrument_id: number; key: string; symbol: string; market: Market; is_active: boolean;
+  has_intraday_volume: boolean; timeframes: TfQuality[];
+}
+
+export interface SyncStatus {
+  state: "IDLE" | "RUNNING" | "DONE" | "FAILED"; message: string; progress: string | null;
+  started_at: string | null; finished_at: string | null; errors: string[]; learned_closures: Record<string, number>;
+  results: { instrument: string; timeframes: Record<string, { received: number; new: number }>; errors: string[] }[];
 }

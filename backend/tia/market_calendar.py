@@ -1,9 +1,13 @@
 """Trading sessions and holidays for NSE (India) and NYSE/NASDAQ (US).
 
 * NSE regular session: 09:15-15:30 Asia/Kolkata. US regular session: 09:30-16:00 America/New_York.
-* US holidays follow the NYSE rules and are computed for any year (early closes are ignored).
+* US holidays follow the NYSE rules for each year (MLK Day from 1998, Juneteenth from 2022), with the
+  regular 13:00 early closes (July 3, the day after Thanksgiving, Christmas Eve).
 * India: fixed-date holidays and Good Friday are built in. NSE's lunar-calendar holidays (Holi, Diwali,
-  Eid, ...) change every year: add them to `data/holidays.json`, e.g. {"IN": ["2027-03-22"], "US": []}.
+  Eid, ...) change every year: add upcoming ones to `data/holidays.json`, e.g. {"IN": ["2027-03-22"]}.
+* Past closures are also learned from real data: `data/holidays_observed.json` is written by the
+  market-data sync (days on which most instruments of a market have no daily bar), so past NSE
+  holidays and one-off US closures need no manual entry.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ SESSIONS = {
 }
 
 BAR_MINUTES = 5
+US_EARLY_CLOSE = time(13, 0)
 
 
 @dataclass(frozen=True)
@@ -74,11 +79,13 @@ def us_holidays(year: int) -> set[date]:
         hs.add(ny + timedelta(days=1))
     elif ny.weekday() != 5:  # NYSE does not observe New Year's on the prior Friday
         hs.add(ny)
-    hs.add(_nth_weekday(year, 1, 0, 3))  # MLK
+    if year >= 1998:
+        hs.add(_nth_weekday(year, 1, 0, 3))  # MLK Day (NYSE closed from 1998)
     hs.add(_nth_weekday(year, 2, 0, 3))  # Washington's Birthday
     hs.add(_easter(year) - timedelta(days=2))  # Good Friday
     hs.add(_last_weekday(year, 5, 0))  # Memorial Day
-    for m, d in ((6, 19), (7, 4)):
+    fixed = [(7, 4)] + ([(6, 19)] if year >= 2022 else [])  # Juneteenth from 2022
+    for m, d in fixed:
         obs = _observed(date(year, m, d))
         if obs:
             hs.add(obs)
@@ -90,16 +97,28 @@ def us_holidays(year: int) -> set[date]:
     return hs
 
 
+def us_early_closes(year: int) -> set[date]:
+    """13:00 ET closes: July 3 (when July 4 falls Tuesday-Friday), the day after Thanksgiving, Christmas Eve."""
+    out = {_nth_weekday(year, 11, 3, 4) + timedelta(days=1)}
+    for d in (date(year, 7, 3), date(year, 12, 24)):
+        if d.weekday() < 4:
+            out.add(d)
+    return out
+
+
 def in_holidays(year: int) -> set[date]:
-    fixed = [(1, 26), (5, 1), (8, 15), (10, 2), (12, 25)]  # Republic, Maharashtra, Independence, Gandhi, Christmas
+    # Republic Day, Ambedkar Jayanti, Maharashtra Day, Independence Day, Gandhi Jayanti, Christmas
+    fixed = [(1, 26), (4, 14), (5, 1), (8, 15), (10, 2), (12, 25)]
     hs = {date(year, m, d) for m, d in fixed}
     hs.add(_easter(year) - timedelta(days=2))  # Good Friday
     return hs
 
 
-@lru_cache(maxsize=1)
-def _extra_holidays() -> dict[str, frozenset[date]]:
-    p = data_dir() / "holidays.json"
+OBSERVED_FILE = "holidays_observed.json"
+
+
+def _read_dates(name: str) -> dict[str, frozenset[date]]:
+    p = data_dir() / name
     out: dict[str, frozenset[date]] = {"IN": frozenset(), "US": frozenset()}
     if p.exists():
         raw = json.loads(p.read_text())
@@ -108,11 +127,41 @@ def _extra_holidays() -> dict[str, frozenset[date]]:
     return out
 
 
-@lru_cache(maxsize=64)
-def holidays(market: str, year: int) -> frozenset[date]:
+@lru_cache(maxsize=1)
+def _extra_holidays() -> dict[str, frozenset[date]]:
+    """Holidays entered by the user (data/holidays.json)."""
+    return _read_dates("holidays.json")
+
+
+@lru_cache(maxsize=1)
+def _observed_closures() -> dict[str, frozenset[date]]:
+    """Closures learned from real data (data/holidays_observed.json)."""
+    return _read_dates(OBSERVED_FILE)
+
+
+@lru_cache(maxsize=256)
+def scheduled_holidays(market: str, year: int) -> frozenset[date]:
+    """Rule-based and user-entered holidays, without the ones learned from data."""
     base = us_holidays(year) if market == "US" else in_holidays(year)
     extra = {d for d in _extra_holidays().get(market, frozenset()) if d.year == year}
     return frozenset(base | extra)
+
+
+@lru_cache(maxsize=256)
+def holidays(market: str, year: int) -> frozenset[date]:
+    observed = {d for d in _observed_closures().get(market, frozenset()) if d.year == year}
+    return frozenset(scheduled_holidays(market, year) | observed)
+
+
+def reload_holidays() -> None:
+    """Forget cached holiday files after they change."""
+    for f in (_extra_holidays, _observed_closures, scheduled_holidays, holidays, _early_closes):
+        f.cache_clear()
+
+
+@lru_cache(maxsize=64)
+def _early_closes(market: str, year: int) -> frozenset[date]:
+    return frozenset(us_early_closes(year)) if market == "US" else frozenset()
 
 
 def is_trading_day(market: str, d: date) -> bool:
@@ -123,6 +172,8 @@ def session_for(market: str, d: date) -> Session | None:
     if not is_trading_day(market, d):
         return None
     tz, o, c = SESSIONS[market]
+    if d in _early_closes(market, d.year):
+        c = US_EARLY_CLOSE
     return Session(
         market,
         d,

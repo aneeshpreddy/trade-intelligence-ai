@@ -6,7 +6,7 @@ rules as paper trading (execution.py). Fees and slippage come from settings. Siz
 starting equity (no compounding). One position at a time.
 
 Results from SIMULATED instruments are stored with is_tentative=True: they illustrate the mechanics
-and must not be read as evidence that a strategy works. Import HISTORICAL data for official runs.
+and must not be read as evidence that a strategy works. Use real data (fetched or imported) for official runs.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from tia import market_calendar as cal
 from tia.analytics.analyze import analyze_frame
 from tia.config import Settings
-from tia.enums import RunType
+from tia.enums import RunType, is_real
 from tia.execution import BarLike, check_exit, entry_fill, gross_pnl, market_exit
 from tia.models import Instrument, StrategyPerformance
 from tia.models import Strategy as StrategyRow
@@ -173,7 +173,7 @@ def run_backtest(
         for t in trades
     ]
     m = compute_metrics(results, equity)
-    tentative = inst.data_feed != "HISTORICAL"
+    tentative = not is_real(inst.data_feed)
     out = {
         "strategy_id": strategy_id, "instrument": inst.key, "instrument_id": inst.id, "timeframe": timeframe,
         "currency": inst.currency, "data_source": inst.data_feed, "is_tentative": tentative, "params": p,

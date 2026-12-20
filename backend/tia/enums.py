@@ -20,8 +20,16 @@ class InstrumentType(StrEnum):
 
 class DataSource(StrEnum):
     SIMULATED = "SIMULATED"
-    HISTORICAL = "HISTORICAL"
-    LIVE = "LIVE"
+    HISTORICAL = "HISTORICAL"  # imported from a CSV file
+    LIVE = "LIVE"  # real market data from a provider (Yahoo today, a broker later)
+
+
+REAL_FEEDS = frozenset({DataSource.HISTORICAL, DataSource.LIVE})
+
+
+def is_real(feed: str | None) -> bool:
+    """True for real market data (imported or fetched), False for the simulated market."""
+    return feed in REAL_FEEDS
 
 
 class Timeframe(StrEnum):

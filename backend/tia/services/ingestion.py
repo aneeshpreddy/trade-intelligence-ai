@@ -1,4 +1,4 @@
-"""Ingestion: instruments, idempotent bar storage, timeframe aggregation and historical imports.
+"""Ingestion: instruments, idempotent bar storage, timeframe aggregation and CSV imports.
 
 Every fetch is recorded in `ingestion_runs`. Bars are inserted with ON CONFLICT DO NOTHING on
 (instrument, timeframe, ts), so re-running an import or re-polling a provider never duplicates rows.
@@ -136,7 +136,10 @@ def aggregate_bars(base: pd.DataFrame, market: str, timeframe: str) -> list[Bar]
     ]
 
 
-def refresh_aggregates(session: Session, inst: Instrument, since: datetime | None, source: str) -> None:
+def refresh_aggregates(
+    session: Session, inst: Instrument, since: datetime | None, source: str,
+    timeframes: Iterable[str] = ("15m", "1h", "1d"),
+) -> None:
     """Re-aggregate higher timeframes from 5m bars for the sessions starting at `since` (all if None)."""
     start = None
     if since is not None:
@@ -144,7 +147,7 @@ def refresh_aggregates(session: Session, inst: Instrument, since: datetime | Non
         s = cal.session_for(inst.market, d)
         start = s.open_utc if s else since - timedelta(days=1)
     base = load_bars(session, inst.id, "5m", start=start)
-    for tf in ("15m", "1h", "1d"):
+    for tf in timeframes:
         upsert_bars(session, inst.id, tf, aggregate_bars(base, inst.market, tf), source, update=True)
 
 
@@ -174,7 +177,7 @@ def seed_history(
         run.finished_at = utcnow()
 
 
-# -- historical imports (CSV / Yahoo) ----------------------------------------------------------------
+# -- historical imports (CSV) ----------------------------------------------------------------------
 def historical_instrument(session: Session, symbol: str, exchange: str) -> Instrument:
     """The HISTORICAL-feed twin of an instrument, created on first import."""
     inst = session.scalars(
@@ -252,25 +255,3 @@ def import_frame(
     run.status, run.finished_at = "OK", utcnow()
     return run
 
-
-def fetch_yahoo(symbol: str, exchange: str, period: str, interval: str) -> pd.DataFrame:
-    """Free Yahoo Finance download (optional `yfinance` extra). NSE symbols get the `.NS` suffix,
-    NIFTY/BANKNIFTY map to ^NSEI/^NSEBANK."""
-    try:
-        import yfinance as yf
-    except ImportError as e:  # pragma: no cover - optional dependency
-        raise RuntimeError("Install the optional extra: `uv sync --extra yahoo`") from e
-    special = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK"}
-    ticker = special.get(symbol) or (f"{symbol}.NS" if exchange == "NSE" else symbol)
-    raw = yf.download(ticker, period=period, interval=interval, auto_adjust=False, progress=False, multi_level_index=False)
-    if raw is None or raw.empty:
-        raise RuntimeError(f"Yahoo returned no data for {ticker}")
-    raw = raw.reset_index()
-    tcol = raw.columns[0]
-    ts = pd.to_datetime(raw[tcol])
-    tz = cal.SESSIONS["IN" if exchange == "NSE" else "US"][0]
-    ts = ts.dt.tz_localize(tz) if ts.dt.tz is None else ts
-    return pd.DataFrame({
-        "ts": ts.dt.tz_convert("UTC"), "open": raw["Open"], "high": raw["High"], "low": raw["Low"],
-        "close": raw["Close"], "volume": raw.get("Volume", 0),
-    }).dropna()

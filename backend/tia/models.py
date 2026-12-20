@@ -26,6 +26,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy import true as sa_true
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from tia.types import Money, UTCDateTime, utcnow
@@ -50,6 +51,8 @@ class Instrument(Base):
     lot_size: Mapped[int] = mapped_column(Integer, default=1)  # contract multiplier for F&O
     tick_size: Mapped[Decimal] = mapped_column(Money, default=Decimal("0.05"))
     has_derivatives: Mapped[bool] = mapped_column(Boolean, default=True)
+    # False when the provider reports no intraday volume (NSE indices on Yahoo): volume rules must adapt
+    has_intraday_volume: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
     data_feed: Mapped[str] = mapped_column(String(12), default="SIMULATED")
     underlying_id: Mapped[int | None] = mapped_column(ForeignKey("instruments.id"), nullable=True)
     expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True)

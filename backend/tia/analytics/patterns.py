@@ -123,8 +123,9 @@ def detect_patterns(bars: pd.DataFrame) -> pd.DataFrame:
             "Bearish Marubozu": bear & (body >= 0.95 * rng) & (body > 1.5 * avg_body),
         }
 
-    body_ratio = np.nan_to_num(body / avg_body, nan=1.0, posinf=1.0)
-    vol_ratio = np.nan_to_num(v / vol_avg, nan=1.0, posinf=1.0)
+    with np.errstate(divide="ignore", invalid="ignore"):  # flat bars / no volume: neutral ratio of 1
+        body_ratio = np.nan_to_num(body / avg_body, nan=1.0, posinf=1.0)
+        vol_ratio = np.nan_to_num(v / vol_avg, nan=1.0, posinf=1.0)
     rows: list[tuple[int, str, str, float]] = []
     for name, mask in masks.items():
         idx = np.flatnonzero(np.nan_to_num(mask, nan=0).astype(bool))

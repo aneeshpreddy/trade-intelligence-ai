@@ -55,7 +55,7 @@ export function Performance({ tick }: { tick: string | null }) {
                   <td className="num r">{num(r.avg_r, 2)}</td>
                   <td className="num r">{num(r.max_drawdown_pct, 1)}%</td>
                   <td className={`num r ${pnlClass(r.net_pnl)}`}>{money(r.net_pnl, r.currency, 0)}</td>
-                  <td>{r.is_tentative ? <Chip kind="sim">TENTATIVE</Chip> : <Chip kind="up">HISTORICAL</Chip>}</td>
+                  <td>{r.is_tentative ? <Chip kind="sim">TENTATIVE</Chip> : <Chip kind="up">REAL DATA</Chip>}</td>
                 </tr>
               ))}
             </tbody>
@@ -126,7 +126,7 @@ function RunDetail({ run, onClose }: { run: PerfRun | BacktestResult; onClose: (
   const start = curve.length ? curve[0].equity - (trades[0]?.net_pnl ?? 0) : 0;
   return (
     <Panel
-      title={<>{strategyName(run.strategy_id)} · {run.instrument ?? ""} · {run.timeframe} {run.is_tentative ? <Chip kind="sim">TENTATIVE · simulated data</Chip> : <Chip kind="up">historical data</Chip>}</>}
+      title={<>{strategyName(run.strategy_id)} · {run.instrument ?? ""} · {run.timeframe} {run.is_tentative ? <Chip kind="sim">TENTATIVE · simulated data</Chip> : <Chip kind="up">real data</Chip>}</>}
       actions={<button className="btn small" onClick={onClose}>Close</button>}
     >
       <div className="stats" style={{ marginBottom: 12 }}>

@@ -12,14 +12,18 @@ from tia import config
 
 @pytest.fixture()
 def data_dir(tmp_path, monkeypatch) -> Iterator[str]:
+    from tia import market_calendar
+
     monkeypatch.setenv("TIA_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("TIA_DATABASE_URL", raising=False)
     config.reset_settings_cache()
+    market_calendar.reload_holidays()
     s = config.Settings(watchlist=["NSE:NIFTY", "NASDAQ:AAPL"])
     s.simulation.history_days = 25
     config.save_settings(s)
     yield str(tmp_path)
     config.reset_settings_cache()
+    market_calendar.reload_holidays()
 
 
 @pytest.fixture()

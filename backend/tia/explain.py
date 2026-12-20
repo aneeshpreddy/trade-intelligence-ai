@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from tia.enums import is_real
 from tia.risk import RiskDecision
 from tia.strategies.base import InstrumentInfo, SignalCandidate
 
@@ -59,6 +60,6 @@ def explain_signal(
         lines.append(f"Options idea: {options_idea['summary']}")
     if inst.market == "IN" and inst.symbol in ("NIFTY", "BANKNIFTY"):
         lines.append("Index signals are paper-traded on a futures proxy at the index price (basis ignored).")
-    if inst.data_feed != "HISTORICAL":
+    if not is_real(inst.data_feed):
         lines.append("Data is SIMULATED: treat this as a tentative illustration, not evidence of an edge.")
     return " ".join(lines)

@@ -48,10 +48,29 @@ def test_trend_breakout_fires_on_fresh_breakout_with_volume():
     assert 0 <= score <= 100 and set(breakdown) == {"trend", "momentum", "volume", "volatility", "pattern", "higher_tf"}
     # with the default exhaustion filter, the overbought breakout is skipped
     assert s.evaluate(StrategyContext(frame, {}, INFO, "5m", s.params())) is None
-    # no volume -> no signal
+    # below-average volume -> no signal
     frame2 = frame.copy()
     frame2.loc[frame2.index[-1], "volume"] = 900
     assert s.evaluate(StrategyContext(frame2, {}, INFO, "5m", p)) is None
+
+
+def test_trend_breakout_without_volume_data_skips_the_volume_filter():
+    """NSE indices have no intraday volume on Yahoo: the same breakout must still be found, scored neutrally."""
+    closes = breakout_series()
+    opens = np.concatenate([[closes[0]], closes[:-1]])
+    bars = pd.DataFrame({
+        "ts": pd.date_range(datetime(2026, 1, 5, 3, 45, tzinfo=UTC), periods=len(closes), freq="5min"),
+        "open": opens, "high": np.maximum(opens, closes) + 0.1, "low": np.minimum(opens, closes) - 0.1,
+        "close": closes, "volume": np.zeros(len(closes)),
+    })
+    frame, pats = analyze_frame(bars, "IN", "5m")
+    s = TrendBreakout()
+    ctx = StrategyContext(frame, patterns_by_pos(pats), INFO, "5m", dict(s.params(), rsi_max_long=90.0))
+    cand = s.evaluate(ctx)
+    assert cand is not None and cand.direction == "LONG" and cand.facts["volume_ratio"] is None
+    assert any("No volume data" in reason for reason in cand.reasons)
+    _, breakdown = score_candidate(ctx, cand)
+    assert breakdown["volume"] == 10.0  # half of the 20-point weight
 
 
 def test_strategies_never_look_ahead():

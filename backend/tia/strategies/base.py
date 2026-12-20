@@ -66,6 +66,12 @@ def finite(*vals: Any) -> bool:
     return all(v is not None and isinstance(v, (int, float)) and math.isfinite(v) for v in vals)
 
 
+def has_volume(row: Any) -> bool:
+    """False when the data has no volume (NSE indices intraday on Yahoo): volume rules must be skipped."""
+    v = getattr(row, "volume_sma20", None)
+    return v is not None and finite(v) and float(v) > 0
+
+
 class Strategy(ABC):
     id: str
     name: str

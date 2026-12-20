@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from tia import market_calendar as cal
 from tia.analytics.analyze import analyze_frame
 from tia.analytics.patterns import confirmation
-from tia.api.schemas import BacktestRequest, SignalAction, StrategyUpdate, WatchlistUpdate, YahooImport
+from tia.api.schemas import BacktestRequest, DataSyncRequest, SignalAction, StrategyUpdate, WatchlistUpdate
 from tia.catalog import spec_for
 from tia.config import Settings, load_settings, save_settings
 from tia.db import get_db, session_scope
@@ -34,7 +34,7 @@ from tia.models import (
     TradeEvent,
 )
 from tia.models import Strategy as StrategyRow
-from tia.services import ingestion, paper, pipeline
+from tia.services import ingestion, market_data, paper, pipeline
 from tia.services.backtest import run_backtest
 from tia.services.common import load_bars
 from tia.services.options_service import latest_chain
@@ -64,6 +64,7 @@ def _inst_dict(i: Instrument) -> dict[str, Any]:
         "id": i.id, "key": i.key, "symbol": i.symbol, "name": i.name, "exchange": i.exchange, "market": i.market,
         "type": i.instrument_type, "currency": i.currency, "timezone": i.timezone, "lot_size": i.lot_size,
         "data_feed": i.data_feed, "is_active": i.is_active, "has_derivatives": i.has_derivatives,
+        "has_intraday_volume": i.has_intraday_volume,
     }
 
 
@@ -552,19 +553,30 @@ async def import_csv(
         return {"instrument": _inst_dict(inst), "rows_received": run.rows_received, "rows_inserted": run.rows_inserted}
 
 
-@router.post("/import/yahoo")
-def import_yahoo(body: YahooImport) -> dict[str, Any]:
-    if body.interval not in ("5m", "1d"):
-        raise HTTPException(400, "interval must be 5m or 1d")
-    try:
-        frame = ingestion.fetch_yahoo(body.symbol.upper(), body.exchange.upper(), body.period, body.interval)
-    except Exception as e:
-        raise HTTPException(502, f"Yahoo download failed: {e}") from e
-    with session_scope(write=True) as db:
-        inst = ingestion.historical_instrument(db, body.symbol.upper(), body.exchange.upper())
-        run = ingestion.import_frame(db, inst, frame, body.interval, "yahoo", "YAHOO")
-        _analyze_imported(db, inst)
-        return {"instrument": _inst_dict(inst), "rows_received": run.rows_received, "rows_inserted": run.rows_inserted}
+# -- real market data (Yahoo) ------------------------------------------------------------------------
+@router.post("/data/sync")
+def data_sync(body: DataSyncRequest) -> dict[str, Any]:
+    """Fetch or update real history for the watchlist (or the given instruments) in the background."""
+    bad = [tf for tf in body.timeframes if tf not in market_data.SYNC_TIMEFRAMES]
+    if bad or not body.timeframes:
+        raise HTTPException(400, f"timeframes must be among {market_data.SYNC_TIMEFRAMES}")
+    unknown = [k for k in body.keys or [] if spec_for(k) is None]
+    if unknown:
+        raise HTTPException(400, f"unknown instruments: {unknown}")
+    if not market_data.SYNC.start(body.keys, body.timeframes, body.full):
+        raise HTTPException(409, "a sync is already running")
+    return market_data.SYNC.status_dict()
+
+
+@router.get("/data/sync")
+def data_sync_status() -> dict[str, Any]:
+    return market_data.SYNC.status_dict()
+
+
+@router.get("/data/quality")
+def data_quality(feed: str = DataSource.LIVE, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Coverage and integrity per instrument and timeframe (bars, range, gaps, staleness, volume)."""
+    return market_data.quality_overview(db, feed)
 
 
 @router.get("/ingestion-runs")

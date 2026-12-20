@@ -41,3 +41,23 @@ def test_next_session_skips_weekend():
 def test_last_bar_of_session():
     assert cal.is_last_bar_of_session("IN", datetime(2026, 12, 21, 9, 55, tzinfo=UTC))
     assert not cal.is_last_bar_of_session("IN", datetime(2026, 12, 21, 9, 50, tzinfo=UTC))
+
+
+def test_us_early_closes():
+    for d in (date(2026, 11, 27), date(2026, 12, 24), date(2025, 7, 3)):
+        s = cal.session_for("US", d)
+        assert s is not None and s.close_utc.astimezone(cal.SESSIONS["US"][0]).hour == 13, d
+    # July 4 2026 is a Saturday: observed Friday July 3, and Thursday July 2 is a full day
+    assert cal.session_for("US", date(2026, 7, 3)) is None
+    assert cal.session_for("US", date(2026, 7, 2)).close_utc.astimezone(cal.SESSIONS["US"][0]).hour == 16
+
+
+def test_us_holiday_rules_follow_history():
+    assert cal.session_for("US", date(2021, 6, 18)) is not None  # Juneteenth not yet a market holiday
+    assert cal.session_for("US", date(2025, 6, 19)) is None
+    assert cal.session_for("US", date(1997, 1, 20)) is not None  # MLK Day closures began in 1998
+    assert cal.session_for("US", date(1998, 1, 19)) is None
+
+
+def test_india_ambedkar_jayanti():
+    assert cal.session_for("IN", date(2026, 4, 14)) is None

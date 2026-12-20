@@ -6,7 +6,7 @@ ranking can be checked (calibrated) against history; weights are changed offline
 Factor                 max   what earns points
 trend alignment         25   market-state trend score in the trade's direction
 momentum                20   RSI in the trade's healthy zone (not exhausted) + MACD histogram agreeing
-volume                  20   bar volume relative to its 20-bar average
+volume                  20   bar volume relative to its 20-bar average (half points when the data has no volume)
 volatility regime       15   NORMAL best, LOW fair, HIGH penalized (stops get hit by noise)
 pattern support         10   a confirmed supportive candlestick pattern in the last 3 bars
 higher timeframe        10   daily trend agrees (5 if sideways, 0 if opposed)
@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from tia.strategies.base import SignalCandidate, StrategyContext
+from tia.strategies.base import SignalCandidate, StrategyContext, has_volume
 
 WEIGHTS = {"trend": 25, "momentum": 20, "volume": 20, "volatility": 15, "pattern": 10, "higher_tf": 10}
 
@@ -49,8 +49,11 @@ def score_candidate(ctx: StrategyContext, cand: SignalCandidate, style: str = "t
     macd_ok = 1.0 if sign * _f(r.macd_hist) > 0 else 0.3
     momentum = (0.6 * rsi_pts + 0.4 * macd_ok) * WEIGHTS["momentum"]
 
-    vol_ratio = _f(r.volume) / max(_f(r.volume_sma20, 1.0), 1e-9)
-    volume = max(0.0, min(1.0, (vol_ratio - 0.8) / 1.2)) * WEIGHTS["volume"]
+    if has_volume(r):
+        vol_ratio = _f(r.volume) / max(_f(r.volume_sma20, 1.0), 1e-9)
+        volume = max(0.0, min(1.0, (vol_ratio - 0.8) / 1.2)) * WEIGHTS["volume"]
+    else:  # no volume data (NSE indices intraday): neutral, neither rewarded nor penalised
+        volume = 0.5 * WEIGHTS["volume"]
 
     volatility = {"NORMAL": 1.0, "LOW": 0.6, "HIGH": 0.3}.get(str(r.volatility), 0.5) * WEIGHTS["volatility"]
 

@@ -59,6 +59,26 @@ backoff and shows *"Data feed unavailable – retrying in Ns…"*.
 filled at the open of *t+1*. `services/backtest.py` replays history with the same strategy code and the
 same `execution.py` rules, bar by bar, so live paper results and backtests can be compared directly.
 
+### Real market data (V2 Stage A)
+
+`services/market_data.py` fetches real bars through `providers/yahoo.py`, separately from the per-bar loop:
+
+1. **Sync** (button in Settings, `POST /api/data/sync`, or `tia sync`) runs in a background thread. Per
+   instrument and timeframe (1d, 1h, 5m) it fetches only the gap since the last stored bar (the first sync,
+   or a *full refresh*, takes Yahoo's whole window). The network call happens outside the write lock;
+   storing is one short transaction per timeframe, recorded in `ingestion_runs`.
+2. **Normalize:** timestamps become UTC bar-open times (daily bars at the session open); bars outside the
+   regular session are dropped; inconsistent high/low are widened; bars whose period has not ended are
+   never stored.
+3. **Store:** upsert on (instrument, timeframe, ts), never delete, so the 5-minute archive outgrows Yahoo's
+   60-day window. 15m is aggregated from 5m; 1h and 1d are Yahoo's own (much longer history).
+4. **Analyze:** indicators, patterns and market state for 1d, 1h and 5m.
+5. **Learn closures:** weekdays on which most instruments of a market have no daily bar are written to
+   `data/holidays_observed.json` and used by the calendar.
+6. **Report:** `GET /api/data/quality` (or `tia quality`) lists coverage per timeframe with *warn* issues
+   (recent gaps, a session missing most bars, bars on closed days) and *info* notes (old holiday-rule
+   differences, single skipped bars, no volume).
+
 ## 3. Database tables
 
 All timestamps are stored in **UTC**. A bar's `ts` is its **start** time. Prices use the `Money`
@@ -66,7 +86,7 @@ column type (see §6).
 
 | Table | Purpose |
 |---|---|
-| `instruments` | Tradable symbols: market (IN/US), exchange, type (INDEX/STOCK/ETF), lot size, tick size, and `data_feed` (SIMULATED / HISTORICAL / LIVE). Unique on (symbol, exchange, data_feed), so imported history never mixes with simulated bars. |
+| `instruments` | Tradable symbols: market (IN/US), exchange, type (INDEX/STOCK/ETF), lot size, tick size, `data_feed` (SIMULATED = the simulated market, HISTORICAL = a CSV import, LIVE = real data from a provider) and `has_intraday_volume` (false for NSE indices on Yahoo). Unique on (symbol, exchange, data_feed), so the three kinds of data never mix. |
 | `market_prices` | OHLCV bars per (instrument, timeframe, ts). 5m bars come from the provider; 15m/1h/1d are aggregated from 5m, anchored at session open. `source` marks SIMULATED or HISTORICAL. |
 | `technical_indicators` | EMA 9/20/50/200, RSI 14, MACD 12/26/9, ATR 14, ADX 14 (+DI/−DI), Bollinger 20/2, session VWAP, 20-bar volume SMA. `calc_version` records which formula produced each row. |
 | `candlestick_patterns` | 17 patterns (engulfing, hammer, shooting star, morning/evening star, …) with direction, strength 0–100, and `confirmed`, which is set from the next bar. |
@@ -86,7 +106,10 @@ column type (see §6).
 The schema is defined in `tia/models.py` and versioned with Alembic (`backend/alembic/versions/`). The
 backend applies pending migrations at startup. To change the schema, edit the models, then run
 `uv run alembic revision --autogenerate -m "..."` and review the generated file. SQLite needs batch mode
-for `ALTER`, which `env.py` turns on.
+for most `ALTER`s, which `env.py` turns on. Batch mode rebuilds the table, which fails on a populated
+database while foreign keys are enforced, so `env.py` runs migrations with foreign keys off and checks them
+afterwards (`PRAGMA foreign_key_check`). Prefer a plain `op.add_column` when it suffices: SQLite does it in
+place. `tests/test_migrations.py` upgrades and downgrades a database that already holds linked rows.
 
 ## 4. Backend modules
 
@@ -94,9 +117,9 @@ for `ALTER`, which `env.py` turns on.
 |---|---|
 | `config.py` | Settings (Pydantic) stored as JSON in the data directory: watchlist, risk, fees, alerts, simulation. |
 | `types.py`, `db.py` | `Money` / `UTCDateTime` column types; engine set-up (WAL, `busy_timeout`, foreign keys); `session_scope(write=True)` which takes the write lock. |
-| `market_calendar.py` | NSE 09:15–15:30 IST and US 09:30–16:00 ET sessions, holiday rules, bar start times, next and previous session. |
+| `market_calendar.py` | NSE 09:15–15:30 IST and US 09:30–16:00 ET sessions, holiday rules per year (incl. US 13:00 early closes), user-entered and learned closures, bar start times, next and previous session. |
 | `catalog.py` | The instruments you can add to the watchlist, with lot sizes and simulation parameters. |
-| `providers/` | `MarketDataProvider` interface (`instruments`, `history`, `bars_since`) and `SimulatedProvider`. A live provider implements the same three methods. |
+| `providers/` | `MarketDataProvider` interface (`instruments`, `history`, `bars_since`), `SimulatedProvider`, and `YahooProvider` (ticker mapping, normalization, completed bars only; the download function is injectable, so tests run offline). A broker feed implements the same interface. |
 | `analytics/` | Pure functions on DataFrames: `indicators.py`, `patterns.py`, `market_state.py`, and `analyze.py`, which runs all three. They have no database access, so they are easy to test and the backtester reuses them. |
 | `options/` | Black-Scholes price, Greeks and implied volatility; expiry calendars; synthetic chains with a volatility smile. |
 | `strategies/` | `Strategy` base class and the two rule sets; `registry.py` syncs them into the `strategies` table. |
@@ -104,7 +127,8 @@ for `ALTER`, which `env.py` turns on.
 | `risk.py` | Position sizing, fee estimate, portfolio limits. |
 | `execution.py` | Fill and exit rules shared by paper trading and backtests. |
 | `explain.py` | The written explanation, built from templates. |
-| `services/ingestion.py` | Upserts, aggregation, history seeding, CSV and Yahoo import. |
+| `services/ingestion.py` | Upserts, aggregation, history seeding, CSV import. |
+| `services/market_data.py` | Real-data sync (incremental or full), closure learning, data-quality report. |
 | `services/pipeline.py` | Runs the analytics and stores the results incrementally. |
 | `services/signals.py` | Signal generation, lifecycle and portfolio checks. |
 | `services/paper.py` | Paper orders and trades. |
@@ -163,9 +187,11 @@ never to choose trades.
   would leave a demo idle. A persistent simulation clock lets both markets "trade" on demand, with
   Pause/Step controls, while the session rules stay realistic. The generator is seeded per
   (seed, symbol, timestamp), so a bar comes out the same no matter how it is reached.
-- **SIMULATED vs HISTORICAL are separate instruments.** This keeps synthetic and real data out of each
-  other's indicators and backtests. Anything not computed on HISTORICAL data is labelled *tentative*,
-  and the UI shows a permanent banner.
+- **Simulated and real data are separate instruments.** This keeps synthetic and real data out of each
+  other's indicators and backtests. Anything computed on SIMULATED data is labelled *tentative*
+  (`enums.is_real` decides), and the UI shows a permanent banner while the simulated market runs.
+- **Data without volume is handled, not hidden.** When an instrument reports no volume, volume filters
+  are skipped (and the signal's reasons say so) and the score's volume factor is neutral.
 - **SQLite with WAL + one write lock.** One user and one writer process: WAL gives concurrent reads, and
   a single `RLock` turns writer contention into simple queuing. If this outgrows SQLite, the models are
   plain SQLAlchemy and can move to Postgres.

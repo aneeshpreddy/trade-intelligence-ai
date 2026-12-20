@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from tia.config import Settings
-from tia.enums import RunType, TradeStatus
+from tia.enums import RunType, TradeStatus, is_real
 from tia.models import PaperTrade, StrategyPerformance
 from tia.models import Strategy as StrategyRow
 from tia.scoring import score_bucket
@@ -93,6 +93,6 @@ def refresh_paper_performance(session: Session, strategy_id: str, currency: str,
         total_trades=m["total_trades"], wins=m["wins"], losses=m["losses"], win_rate=m["win_rate"],
         net_pnl=m["net_pnl"], profit_factor=m["profit_factor"], max_drawdown=m["max_drawdown"],
         max_drawdown_pct=m["max_drawdown_pct"], avg_r=m["avg_r"],
-        data_source=sources.pop() if len(sources) == 1 else "MIXED", is_tentative=any(s != "HISTORICAL" for s in {t.source for t in trades}),
+        data_source=sources.pop() if len(sources) == 1 else "MIXED", is_tentative=not all(is_real(s) for s in {t.source for t in trades}),
         params=strat.parameters_json if strat else {}, details={"equity_curve": m["equity_curve"]},
     ))

@@ -3,6 +3,7 @@ import { get, post, put, type IngestionRun, type Instrument, type Settings as S 
 import { Chip, Panel } from "../components/ui";
 import { usePoll } from "../hooks";
 import { ensurePermission, notify } from "../notify";
+import { RealData } from "./RealData";
 
 export function Settings({ onSaved }: { onSaved: () => void }) {
   const remote = usePoll<S>(() => get("/settings"), 60000);
@@ -112,6 +113,8 @@ export function Settings({ onSaved }: { onSaved: () => void }) {
           </div>
         </Panel>
 
+        <RealData />
+
         <DataImport />
       </div>
     </div>
@@ -124,12 +127,11 @@ function DataImport() {
   const [symbol, setSymbol] = useState("");
   const [exchange, setExchange] = useState("NSE");
   const [tf, setTf] = useState("1d");
-  const [period, setPeriod] = useState("2y");
   const [msg, setMsg] = useState<ReactNode>(null);
   const [busy, setBusy] = useState(false);
 
   const done = (r: { rows_received: number; rows_inserted: number; instrument: Instrument }) => {
-    setMsg(<>Imported {r.instrument.key}: {r.rows_inserted} new of {r.rows_received} rows. Backtest it from Performance (marked HISTORICAL).</>);
+    setMsg(<>Imported {r.instrument.key}: {r.rows_inserted} new of {r.rows_received} rows. Backtest it from Performance.</>);
     runs.refresh();
   };
   const fail = (e: unknown) => setMsg(<span className="error-text">{e instanceof Error ? e.message : String(e)}</span>);
@@ -150,24 +152,12 @@ function DataImport() {
       setBusy(false);
     }
   };
-  const yahoo = async () => {
-    if (!symbol) return;
-    setBusy(true);
-    try {
-      done(await post("/import/yahoo", { symbol, exchange, period, interval: tf }));
-    } catch (e) {
-      fail(e);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <Panel title="Historical data import">
+    <Panel title="Import a CSV file">
       <p className="muted" style={{ marginTop: 0 }}>
-        Imported bars are stored as a separate HISTORICAL instrument, so they never mix with simulated data. Backtests on them are
-        not marked tentative. CSV columns: date (or datetime), open, high, low, close, volume. Times without a zone are read in the
-        exchange's timezone.
+        For data Yahoo does not have (another source, longer intraday history). Imported bars are stored as a separate HISTORICAL
+        instrument. Columns: date (or datetime), open, high, low, close, volume. Times without a zone are read in the exchange's
+        timezone.
       </p>
       <div style={{ display: "flex", gap: 10, alignItems: "end", flexWrap: "wrap" }}>
         <label className="field"><span>Symbol</span><input type="text" value={symbol} placeholder="RELIANCE" onChange={(e) => setSymbol(e.target.value.toUpperCase())} /></label>
@@ -179,9 +169,6 @@ function DataImport() {
         </label>
         <label className="field"><span>CSV file</span><input type="file" accept=".csv,text/csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>
         <button className="btn primary" disabled={busy || !file || !symbol} onClick={uploadCsv}>Import CSV</button>
-        <span className="faint">or</span>
-        <label className="field"><span>Yahoo period</span><input type="text" value={period} onChange={(e) => setPeriod(e.target.value)} style={{ width: 70 }} /></label>
-        <button className="btn" disabled={busy || !symbol} onClick={yahoo} title="Needs the optional yfinance extra">Download from Yahoo</button>
       </div>
       {msg && <p>{msg}</p>}
       <div className="section-title">Recent ingestion runs</div>

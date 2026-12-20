@@ -1,7 +1,7 @@
 [project]
 name = "tia-backend"
 version = "1.0.0"
-description = "Trade Intelligence AI: local analysis and paper-trading backend (simulated / historical data only)"
+description = "Trade Intelligence AI: local analysis and paper-trading backend (simulated and real market data)"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
@@ -12,11 +12,8 @@ dependencies = [
     "numpy>=1.26",
     "pydantic>=2.7",
     "python-multipart>=0.0.9",
+    "yfinance>=0.2.40",  # free, unofficial Yahoo Finance data (real market data until a broker feed exists)
 ]
-
-[project.optional-dependencies]
-# Free, unofficial Yahoo Finance download for HISTORICAL imports. Not needed for the simulated feed.
-yahoo = ["yfinance>=0.2.40"]
 
 [project.scripts]
 tia = "tia.cli:main"

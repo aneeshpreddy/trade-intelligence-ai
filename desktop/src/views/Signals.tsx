@@ -94,7 +94,7 @@ export function SignalDetail({ s, onChange }: { s: Signal; onChange: () => void 
         <Chip kind={s.direction}>{s.direction}</Chip>
         <b style={{ fontSize: 15 }}>{s.symbol}</b>
         <span className="muted">{s.timeframe} · {marketTime(s.ts, tz)}</span>
-        {s.source !== "HISTORICAL" && <Chip kind="sim">SIMULATED</Chip>}
+        {s.source === "SIMULATED" && <Chip kind="sim">SIMULATED</Chip>}
       </div>
       <div className="levels-grid">
         <div className="level"><div className="label">Entry</div><div className="value">{num(s.entry_price)}</div></div>

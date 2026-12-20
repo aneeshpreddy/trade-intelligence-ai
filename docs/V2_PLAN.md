@@ -1,0 +1,157 @@
+# V2 plan — real data, tested strategies, live signals
+
+Status: **Stage A done** (2026-12-20): real data, archive, closure learning, quality report. Next: Stage B. Covers what V1 cannot do: real market data, strategies with evidence
+behind them, and live alerts. Orders stay manual: the app tells you about a setup; you decide and place
+it in your broker's app.
+
+## 1. Goal and how we judge success
+
+The app should only alert you on strategies that have earned it on real data. A strategy is
+**approved for live alerts** only if, on data it was *not* tuned on (out-of-sample), after costs:
+
+| Gate | Threshold |
+|---|---|
+| Sample size | ≥ 100 trades pooled across instruments (daily strategies), ≥ 30 per instrument shown |
+| Profit after costs | profit factor ≥ 1.2 and positive average R |
+| Better than luck | beats random entries with the same exits and sizing in ≥ 95% of 1,000 shuffles |
+| Better than doing nothing clever | higher risk-adjusted return (Sharpe) than buy-and-hold, or similar return with clearly lower drawdown |
+| Not fragile | neighbouring parameter values also pass; works on most instruments, not one |
+| Multiple testing | every variant tried is counted; the reported Sharpe is deflated for it |
+
+If nothing passes, the app says so and keeps those strategies in paper mode. This is a real
+possibility, and it is the honest outcome when it happens.
+
+## 2. What the free data gives us (measured 2026-12-20)
+
+Yahoo Finance via `yfinance`, no account or key:
+
+| | India: NIFTY, BANKNIFTY, NSE stocks | US: SPY, QQQ, stocks |
+|---|---|---|
+| Daily bars | since 2007 (indices), 1996 (RELIANCE) | since 1993 (SPY) |
+| 1-hour bars | last 730 days | last 730 days |
+| 5-minute bars | last 60 days | last 60 days |
+| 1-minute bars | last 7 days | last 7 days |
+| Volume | daily yes; **index intraday volume is always 0** | yes |
+| Option chains | **none** | real: all expiries, bid/ask, IV, open interest |
+| Freshness during market hours | to be measured on the next trading day | to be measured |
+
+Consequences for the plan:
+
+- **Daily and hourly strategies can be tested properly** (19 years / 2 years). Intraday 5-minute
+  strategies cannot: 60 days is too few. The app will **keep every bar it fetches**, so a 5-minute
+  archive builds up from now on, and intraday research becomes possible in a few months.
+- Volume-based rules need a fallback for NSE indices (use NIFTYBEES / BANKBEES ETF volume as a proxy,
+  or skip the volume factor and say so in the explanation).
+- **India option chains stay synthetic** (clearly labelled) until a broker is connected (Stage D).
+  US chains become real now.
+- Yahoo is unofficial and can change or rate-limit. It sits behind the existing provider interface, so
+  replacing it with a broker feed later changes one module.
+
+## 3. Architecture changes
+
+```
+                     ┌───────────── Settings: data mode ─────────────┐
+                     │  SIMULATED (practice, as V1)  │  LIVE (Yahoo)  │
+                     └───────────────┬───────────────┴───────┬────────┘
+             SimulatedProvider ◄─────┘                       └────► YahooProvider
+                    │ sim clock                         wall clock │ poll every ~30–60 s
+                    ▼                                             ▼
+            ┌──────────────── same per-bar pipeline as V1 ─────────────────┐
+            │ store bar → paper fills/exits → analyze → lifecycle →        │
+            │ strategies (5m, 1h, 1d) → alerts                             │
+            └──────────────────────────────────────────────────────────────┘
+                                         ▲
+      Research (new, offline) ───────────┘ approves which strategies may alert live
+```
+
+**3.1 Data mode.** A setting switches the whole app between SIMULATED and LIVE. Live instruments are
+separate database rows (`data_feed = LIVE`), so simulated, imported and live data never mix. The
+banner shows which mode is on, and in LIVE mode how old the latest bar is.
+
+**3.2 YahooProvider** (implements the existing `MarketDataProvider`):
+- One batched request per market per poll (all watchlist tickers together), rate-limited, with the
+  existing exponential backoff.
+- **Only completed bars are used**: a 5-minute bar is processed once its end time plus a grace period
+  (default 30 s) has passed and it has stopped changing. Signals never fire on a forming bar.
+- Today's daily bar is stored only after the session closes.
+
+**3.3 History and archive.**
+- On first live start: backfill daily (full history), 1-hour (730 days) and 5-minute (60 days).
+- On every later start, and nightly: fetch whatever is missing. As long as the app runs at least once
+  every 60 days, the 5-minute archive has no gaps.
+- **Mac asleep or app closed:** on wake, missed bars are fetched and analyzed, but signals from bars
+  older than the signal's validity window are recorded as *missed*, not alerted.
+
+**3.4 Data quality.**
+- Freshness monitor: delay = now − end of the last completed bar, shown in the UI. More than 2 bars
+  late marks the feed STALE and suppresses new alerts.
+- Gap detection against the trading calendar; bad bars rejected (as in V1). NSE holidays for the
+  coming year are checked against the data (a session with no bars is flagged).
+- Instrument flag `has_intraday_volume`; volume rules and the score's volume factor adapt.
+
+**3.5 Strategies across timeframes and exit policies.**
+- Strategies declare which timeframes they run on (5m, 1h, 1d); the live loop runs each on its bars.
+- New **exit policies**, shared by paper trading and the backtester: fixed stop/target (V1), ATR
+  trailing stop, exit on a strategy condition (e.g. close below a moving average), and maximum holding
+  time. Positions on daily strategies are held across days.
+
+**3.6 Position sizing by vehicle.** A daily stop on one NIFTY futures lot can exceed a ₹10 lakh
+account's 1–2% risk limit. Each signal will show sizing for the vehicles that fit: ETF or cash shares
+(any quantity), futures (whole lots), or a defined-risk option spread. Costs are modelled per vehicle
+(brokerage, STT, exchange charges, stamp duty, GST), checked against current rates when built.
+
+**3.7 Options.**
+- US: real chains from Yahoo for watchlist underlyings (nearest expiries), snapshotted every 15 min in
+  session. Greeks computed by the existing Black-Scholes code from Yahoo's IV. Snapshots also build a
+  history for later option-strategy research.
+- India: synthetic, labelled "synthetic" everywhere, until Stage D.
+
+**3.8 Research module** (`tia/research/`, new table `research_runs`, new **Research** tab):
+walk-forward runner over many instruments, costs included, baselines (buy-and-hold, random entries),
+deflated Sharpe, parameter-stability grid, and a report card with pass/fail for each gate in §1.
+Only approved strategy versions send live alerts by default; others can be switched on but are labelled
+*unproven*.
+
+**3.9 Secrets.** None needed for Yahoo. The broker stage stores keys in the macOS Keychain.
+
+## 4. Strategy development
+
+Candidates with published or long-standing evidence, to be **tested, not assumed**:
+
+| # | Candidate | Timeframe | Why it might work | Notes |
+|---|---|---|---|---|
+| 1 | Trend following (time-series momentum): long when price is above its long-term average and trending; exit on a trailing stop or trend break | daily | Documented across markets for decades (Moskowitz, Ooi & Pedersen 2012; Faber 2007) | Long/flat for indices first; shorts tested separately |
+| 2 | Pullback in an uptrend: short-term oversold (e.g. 2-day RSI) while above the 200-day average; exit on a bounce or after N days | daily | Short-term reversal in equity indices; popular, may have decayed | Many trades, so the statistics are reliable |
+| 3 | V1 Trend Breakout and Pattern Reversal, re-tested | 1h (2 yrs), 5m (60 days) | Baseline: shows whether the V1 rules had anything | 5m result is weak evidence only |
+| 4 | Opening-range breakout | 5m | Mixed practitioner evidence | Test once ≥ 6 months of 5m archive exists |
+| 5 | Defined-risk option selling (volatility risk premium) | daily, US first | Well documented, but with tail risk | Needs the option snapshot history from 3.7 |
+
+**Protocol:** tune only on the in-sample period (daily: up to 2018), test once on out-of-sample
+(2019 onward). For hourly data: walk-forward in 6-month windows. Instruments: NIFTY, BANKNIFTY,
+6–10 large NSE stocks, SPY, QQQ, and large US stocks. Every run is stored with its parameters, data
+range and version, so results can be reproduced.
+
+## 5. Stages
+
+| Stage | Builds | Done when |
+|---|---|---|
+| **A. Real data** ✅ | YahooProvider, backfill and archive, data-quality checks, LIVE instruments, volume fallback, learned exchange closures, US early closes. Tests run offline against a fake Yahoo. | Done: 102k real bars for the watchlist; quality report in Settings and `tia quality`. |
+| **B. Research and strategies** | Exit policies, multi-timeframe strategies, candidates 1–3, research module and Research tab, cost model per vehicle. | Report cards for all candidates; you see which (if any) pass the gates. |
+| **C. Live mode** | Data-mode switch, wall-clock live loop, freshness monitor, live alerts for approved strategies, sizing by vehicle, real US option chains, sleep/wake catch-up. | The app runs a full trading day on live data, paper-trades approved signals, and alerts you. |
+| **D. Broker data (later, needs your account)** | Streaming prices from your broker (Upstox, Angel One, Zerodha Kite, Dhan or Fyers), real NSE option chains, keys in the Keychain. | Live NSE data no longer depends on Yahoo. |
+
+Out of scope: automatic real-order placement (needs SEBI's retail algo framework via a broker, and a long
+clean paper record first).
+
+After Stage C, run it in paper mode on live data for 2–3 months and compare with the backtests before
+putting money behind any signal.
+
+## 6. Risks and limits
+
+- Yahoo can be delayed, rate-limited or changed without notice; the freshness monitor and backoff
+  handle outages, and Stage D removes the dependency for India.
+- Passing backtests is necessary, not sufficient: costs, slippage and regime changes make live results
+  worse. The paper period in §5 is the real test.
+- Leverage: F&O losses can exceed what a stop implies on gaps. Sizing is by risk, and the daily loss
+  limit stays on.
+- This is software, not financial advice.
