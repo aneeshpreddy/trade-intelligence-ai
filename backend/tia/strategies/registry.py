@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from tia.models import Strategy as StrategyRow
 from tia.strategies.base import Strategy
+from tia.strategies.index_trend import IndexTrend
 from tia.strategies.pattern_reversal import PatternReversal
 from tia.strategies.pullback_uptrend import PullbackUptrend
 from tia.strategies.trend_breakout import TrendBreakout
@@ -13,7 +14,7 @@ from tia.strategies.trend_following import TrendFollowing
 from tia.types import utcnow
 
 STRATEGIES: dict[str, Strategy] = {
-    s.id: s for s in (TrendBreakout(), PatternReversal(), TrendFollowing(), PullbackUptrend())
+    s.id: s for s in (TrendBreakout(), PatternReversal(), TrendFollowing(), PullbackUptrend(), IndexTrend())
 }
 
 

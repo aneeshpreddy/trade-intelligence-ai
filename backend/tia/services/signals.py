@@ -167,6 +167,8 @@ def run_strategies(
         strat = STRATEGIES.get(row.id)
         if strat is None or not strat.paper_ready or timeframe not in strat.timeframes:
             continue
+        if strat.universe is not None and inst.key not in strat.universe:
+            continue
         ctx = StrategyContext(
             frame=frame, patterns_by_pos=pbp, instrument=info, timeframe=timeframe,
             params=strat.params(row.parameters_json), htf_trend=htf_state, htf_trend_score=htf_score,

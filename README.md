@@ -81,6 +81,7 @@ uv run tia sync                                      # fetch/update real data fo
 uv run tia sync NSE:NIFTY --full                     # re-fetch whole windows to repair gaps
 uv run tia quality                                   # coverage, gaps and staleness of the real data
 uv run tia research trend_following --timeframe 1d   # test a strategy on all real data (gates, verdict)
+uv run tia portfolio-test                            # pre-registered test: Trend Following mixed with buy & hold
 uv run tia backtest trend_breakout NSE:NIFTY --feed LIVE --timeframe 1h   # backtest on real data
 uv run tia backtest pattern_reversal NASDAQ:AAPL --timeframe 15m          # on the simulated market
 uv run tia backtest trend_breakout NSE:NIFTY --feed HISTORICAL           # on an imported CSV
@@ -255,8 +256,11 @@ of equity risked per trade. The report also shows results at twice the costs and
 hold. Prices are cash and index prices, not futures or options, so real F&O costs are higher than modelled.
 **APPROVED means the strategy survived honest tests on the past, not that it will make money.**
 
-The two daily strategies added in V2, **Trend Following** and **Pullback in Uptrend**, can be switched on in
-**Strategies** (they are off by default). Their signals on real data are marked *unproven*.
+The daily strategies added in V2, **Trend Following**, **Pullback in Uptrend** and **Index Trend**, can be
+switched on in **Strategies** (they are off by default). Their signals on real data are marked *unproven*.
+Index Trend runs only on broad indices and index funds: NIFTY, BANKNIFTY, NIFTY Next 50, NIFTY Financial
+Services, SPY, QQQ, IWM and DIA. The last four are in the catalog for it; add them to the watchlist to follow
+them live.
 
 #### Research results
 
@@ -271,6 +275,7 @@ Hourly: 2024-01 → 2026-12, out of sample from 2025-07.
 | Pattern Reversal (V1) | 1d | 61 | −0.15 | 0.82 | −0.22 | 1.28 | 0.75 | 0/6 | not approved |
 | Trend Breakout (V1) | 1h | 372 | −0.08 | 0.85 | −0.96 | 0.37 | 0.13 | 1/6 | not approved |
 | Pattern Reversal (V1) | 1h | 32 | −0.17 | 0.42 | −1.30 | 0.37 | 0.90 | 0/6 | not approved |
+| Index Trend (8 indices) | 1d | 253 | +0.11 | 1.33 | 0.33 | 0.99 | 0.032 | 5/6 | not approved |
 
 What this says:
 - **The two V1 strategies have no edge.** Both lose money out of sample on hourly data and do no better than
@@ -281,6 +286,14 @@ What this says:
   missed the deflated-Sharpe gate (0.949). Their returns are only partly correlated with buy & hold
   (0.51 and 0.26), so they might still be useful *alongside* holding. That is a different question,
   and these gates do not test it.
+- **Two pre-registered follow-ups also failed** (rules fixed in advance and each test run once; see
+  [docs/PREREGISTRATION.md](docs/PREREGISTRATION.md)):
+  - *Index Trend* (trend following on 8 broad indices, with a volatility filter) passed 5 of 6 gates.
+    It beats random timing, but its Sharpe was 0.33 vs 0.99 for holding the indices.
+  - *Trend Following mixed 50/50 with buy & hold* cut the worst fall from 39% to 24% (2019–2026). Its
+    small Sharpe gain (1.31 vs 1.28) was not reliable: it won in only 60% of bootstrap draws (95% was
+    needed). It also did worse than holding in 2000–2018. Holding returned +549% over 2019–2026; the
+    mix returned +278%.
 
 **CSV import** (Settings → Import a CSV file), for data from other sources: columns `date`/`datetime`/
 `timestamp`, `open`, `high`, `low`, `close`, and optionally `volume`. Timestamps without a timezone are read

@@ -89,7 +89,8 @@ def test_signal_to_paper_trade_to_close(client):
 
 def test_strategies_settings_backtest(client):
     strats = client.get("/api/strategies").json()
-    assert {s["id"] for s in strats} == {"trend_breakout", "pattern_reversal", "trend_following", "pullback_uptrend"}
+    assert {s["id"] for s in strats} == {"trend_breakout", "pattern_reversal", "trend_following", "pullback_uptrend",
+                                         "index_trend"}
     assert {s["id"] for s in strats if s["enabled"]} == {"trend_breakout", "pattern_reversal"}
     r = client.patch("/api/strategies/trend_breakout", json={"parameters": {"lookback": 30}}).json()
     assert r["parameters"]["lookback"] == 30 and r["version"] == 2

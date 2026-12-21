@@ -152,8 +152,23 @@ reproduced.
   which is the gate they fail. Their correlation with buy & hold is 0.51 and 0.26, so a later question
   is whether they improve a portfolio that also holds the index. That needs its own pre-registered test,
   not a relaxed gate.
+- The portfolio question was then pre-registered and tested; see §4.2.
 - Consequence for Stage C: no strategy is approved for live alerts. Live mode will still run, with every
   signal labelled *unproven*, so the paper record on live data can begin.
+
+### 4.2 Pre-registered follow-ups (2026-12-20)
+
+The rules and pass tests were written in [PREREGISTRATION.md](PREREGISTRATION.md) before any code ran. Each
+test was run once.
+
+| Idea | What was tested | Result |
+|---|---|---|
+| A. Index Trend (`index_trend`) | Trend following on 8 broad indices (4 added: NIFTY Next 50, NIFTY Financial Services, IWM, DIA), with a volatility filter; the standard six gates | Not approved, 5/6. 253 OOS trades, PF 1.33, p = 0.032, deflated Sharpe 0.997, but Sharpe 0.33 vs 0.99 for holding. The filter did not help out of sample. |
+| B. Trend Following + buy & hold (`tia portfolio-test`) | 50/50 mix, monthly rebalance, no leverage; four portfolio tests | Failed, 2/4. OOS Sharpe 1.31 vs 1.28 and worst fall 23.7% vs 38.6% passed. Bootstrap 60% (needed 95%) and in-sample Sharpe 0.87 vs 0.94 failed. |
+
+Neither beats holding broad indices on return per unit of risk. Index Trend is in the strategy list (off by
+default, *unproven*), and its universe is enforced in research and live signals. The portfolio test is
+written to `docs/results/`, not `research_runs`, so it cannot mark a strategy as proven.
 
 ## 5. Stages
 

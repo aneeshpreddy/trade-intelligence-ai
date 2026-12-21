@@ -1,0 +1,364 @@
+{
+  "test": "trend_following_companion",
+  "verdict": "FAILED",
+  "gates": [
+    {
+      "id": "oos_sharpe",
+      "label": "Out of sample: blend Sharpe ratio > buy & hold Sharpe ratio",
+      "passed": true,
+      "value": {
+        "blend": 1.314,
+        "buy_hold": 1.275
+      }
+    },
+    {
+      "id": "oos_drawdown",
+      "label": "Out of sample: blend max drawdown \u2264 75% of buy & hold's",
+      "passed": true,
+      "value": {
+        "blend": 0.2374,
+        "buy_hold": 0.3856,
+        "limit": 0.2892
+      }
+    },
+    {
+      "id": "bootstrap",
+      "label": "Blend Sharpe > buy & hold Sharpe in \u2265 95% of 1,000 paired 20-day block bootstrap draws (out of sample)",
+      "passed": false,
+      "value": 0.602
+    },
+    {
+      "id": "is_sharpe",
+      "label": "In sample: blend Sharpe ratio \u2265 buy & hold Sharpe ratio",
+      "passed": false,
+      "value": {
+        "blend": 0.874,
+        "buy_hold": 0.94
+      }
+    }
+  ],
+  "strategy_id": "trend_following",
+  "params": {
+    "breakout_n": 50,
+    "trend_n": 200,
+    "trail_atr": 4.0
+  },
+  "instruments": [
+    "NASDAQ:AAPL",
+    "NASDAQ:MSFT",
+    "NASDAQ:NVDA",
+    "NASDAQ:QQQ",
+    "NASDAQ:TSLA",
+    "NSE:BANKNIFTY",
+    "NSE:HDFCBANK",
+    "NSE:INFY",
+    "NSE:NIFTY",
+    "NSE:RELIANCE",
+    "NSE:TCS",
+    "NYSE:SPY"
+  ],
+  "split_date": "2019-01-01",
+  "period": {
+    "from": "2000-01-04",
+    "to": "2026-12-18"
+  },
+  "main": {
+    "hold_weight": 0.5,
+    "is": {
+      "blend": {
+        "sharpe": 0.874,
+        "annual_return": 0.1586,
+        "max_drawdown": 0.3979,
+        "volatility": 0.1814,
+        "total_return": 15.3277,
+        "days": 4926
+      },
+      "buy_hold": {
+        "sharpe": 0.94,
+        "annual_return": 0.2348,
+        "max_drawdown": 0.7514,
+        "volatility": 0.2498,
+        "total_return": 54.0969,
+        "days": 4926
+      },
+      "strategy": {
+        "sharpe": 0.506,
+        "annual_return": 0.0812,
+        "max_drawdown": 0.4351,
+        "volatility": 0.1606,
+        "total_return": 2.728,
+        "days": 4926
+      }
+    },
+    "oos": {
+      "blend": {
+        "sharpe": 1.314,
+        "annual_return": 0.1706,
+        "max_drawdown": 0.2374,
+        "volatility": 0.1299,
+        "total_return": 2.7806,
+        "days": 2067
+      },
+      "buy_hold": {
+        "sharpe": 1.275,
+        "annual_return": 0.247,
+        "max_drawdown": 0.3856,
+        "volatility": 0.1937,
+        "total_return": 5.4921,
+        "days": 2067
+      },
+      "strategy": {
+        "sharpe": 0.948,
+        "annual_return": 0.0953,
+        "max_drawdown": 0.1869,
+        "volatility": 0.1005,
+        "total_return": 1.0965,
+        "days": 2067
+      }
+    }
+  },
+  "other_mixes": [
+    {
+      "hold_weight": 0.7,
+      "is": {
+        "blend": {
+          "sharpe": 0.924,
+          "annual_return": 0.1892,
+          "max_drawdown": 0.5309,
+          "volatility": 0.2048,
+          "total_return": 26.3618,
+          "days": 4926
+        },
+        "buy_hold": {
+          "sharpe": 0.94,
+          "annual_return": 0.2348,
+          "max_drawdown": 0.7514,
+          "volatility": 0.2498,
+          "total_return": 54.0969,
+          "days": 4926
+        },
+        "strategy": {
+          "sharpe": 0.506,
+          "annual_return": 0.0812,
+          "max_drawdown": 0.4351,
+          "volatility": 0.1606,
+          "total_return": 2.728,
+          "days": 4926
+        }
+      },
+      "oos": {
+        "blend": {
+          "sharpe": 1.314,
+          "annual_return": 0.201,
+          "max_drawdown": 0.2959,
+          "volatility": 0.1529,
+          "total_return": 3.72,
+          "days": 2067
+        },
+        "buy_hold": {
+          "sharpe": 1.275,
+          "annual_return": 0.247,
+          "max_drawdown": 0.3856,
+          "volatility": 0.1937,
+          "total_return": 5.4921,
+          "days": 2067
+        },
+        "strategy": {
+          "sharpe": 0.948,
+          "annual_return": 0.0953,
+          "max_drawdown": 0.1869,
+          "volatility": 0.1005,
+          "total_return": 1.0965,
+          "days": 2067
+        }
+      }
+    },
+    {
+      "hold_weight": 0.3,
+      "is": {
+        "blend": {
+          "sharpe": 0.772,
+          "annual_return": 0.1278,
+          "max_drawdown": 0.3399,
+          "volatility": 0.1656,
+          "total_return": 8.3482,
+          "days": 4926
+        },
+        "buy_hold": {
+          "sharpe": 0.94,
+          "annual_return": 0.2348,
+          "max_drawdown": 0.7514,
+          "volatility": 0.2498,
+          "total_return": 54.0969,
+          "days": 4926
+        },
+        "strategy": {
+          "sharpe": 0.506,
+          "annual_return": 0.0812,
+          "max_drawdown": 0.4351,
+          "volatility": 0.1606,
+          "total_return": 2.728,
+          "days": 4926
+        }
+      },
+      "oos": {
+        "blend": {
+          "sharpe": 1.253,
+          "annual_return": 0.1404,
+          "max_drawdown": 0.1798,
+          "volatility": 0.1121,
+          "total_return": 2.0045,
+          "days": 2067
+        },
+        "buy_hold": {
+          "sharpe": 1.275,
+          "annual_return": 0.247,
+          "max_drawdown": 0.3856,
+          "volatility": 0.1937,
+          "total_return": 5.4921,
+          "days": 2067
+        },
+        "strategy": {
+          "sharpe": 0.948,
+          "annual_return": 0.0953,
+          "max_drawdown": 0.1869,
+          "volatility": 0.1005,
+          "total_return": 1.0965,
+          "days": 2067
+        }
+      }
+    }
+  ],
+  "by_market": {
+    "IN": {
+      "hold_weight": 0.5,
+      "is": {
+        "blend": {
+          "sharpe": 0.623,
+          "annual_return": 0.1541,
+          "max_drawdown": 0.3722,
+          "volatility": 0.2472,
+          "total_return": 10.1447,
+          "days": 4757
+        },
+        "buy_hold": {
+          "sharpe": 0.72,
+          "annual_return": 0.2744,
+          "max_drawdown": 0.6745,
+          "volatility": 0.3809,
+          "total_return": 57.5665,
+          "days": 4757
+        },
+        "strategy": {
+          "sharpe": 0.241,
+          "annual_return": 0.0361,
+          "max_drawdown": 0.4322,
+          "volatility": 0.1498,
+          "total_return": 0.5696,
+          "days": 4757
+        }
+      },
+      "oos": {
+        "blend": {
+          "sharpe": 0.592,
+          "annual_return": 0.066,
+          "max_drawdown": 0.2297,
+          "volatility": 0.1116,
+          "total_return": 0.5953,
+          "days": 1968
+        },
+        "buy_hold": {
+          "sharpe": 0.626,
+          "annual_return": 0.1144,
+          "max_drawdown": 0.4485,
+          "volatility": 0.1827,
+          "total_return": 1.1437,
+          "days": 1968
+        },
+        "strategy": {
+          "sharpe": 0.267,
+          "annual_return": 0.0181,
+          "max_drawdown": 0.1412,
+          "volatility": 0.0676,
+          "total_return": 0.1313,
+          "days": 1968
+        }
+      }
+    },
+    "US": {
+      "hold_weight": 0.5,
+      "is": {
+        "blend": {
+          "sharpe": 0.735,
+          "annual_return": 0.1188,
+          "max_drawdown": 0.4463,
+          "volatility": 0.1618,
+          "total_return": 6.4259,
+          "days": 4778
+        },
+        "buy_hold": {
+          "sharpe": 0.64,
+          "annual_return": 0.186,
+          "max_drawdown": 0.8306,
+          "volatility": 0.2909,
+          "total_return": 14.2731,
+          "days": 4778
+        },
+        "strategy": {
+          "sharpe": 0.827,
+          "annual_return": 0.0547,
+          "max_drawdown": 0.1078,
+          "volatility": 0.0661,
+          "total_return": 1.7039,
+          "days": 4778
+        }
+      },
+      "oos": {
+        "blend": {
+          "sharpe": 1.256,
+          "annual_return": 0.2187,
+          "max_drawdown": 0.2777,
+          "volatility": 0.1742,
+          "total_return": 4.0378,
+          "days": 2003
+        },
+        "buy_hold": {
+          "sharpe": 1.169,
+          "annual_return": 0.3467,
+          "max_drawdown": 0.4743,
+          "volatility": 0.2965,
+          "total_return": 10.073,
+          "days": 2003
+        },
+        "strategy": {
+          "sharpe": 1.073,
+          "annual_return": 0.096,
+          "max_drawdown": 0.1079,
+          "volatility": 0.0895,
+          "total_return": 1.0777,
+          "days": 2003
+        }
+      }
+    }
+  },
+  "trades": {
+    "in_sample": 481,
+    "out_of_sample": 256
+  },
+  "exposure_oos": {
+    "mean": 0.751,
+    "max": 2.154,
+    "share_of_days_capped": 0.281
+  },
+  "bootstrap": {
+    "draws": 1000,
+    "block_days": 20,
+    "seed": 7
+  },
+  "assumptions": [
+    "Hold sleeve: equal-weight average of the instruments' daily returns (the research gates' benchmark).",
+    "Strategy sleeve: 1% risk per trade; exposure capped at 100% by scaling each day's return down when open positions add up to more.",
+    "Mix rebalanced on the first trading day of each month. Markets in different currencies are combined as returns, ignoring exchange-rate moves.",
+    "Max drawdown is measured as in the research reports (on the summed daily returns)."
+  ]
+}

@@ -28,6 +28,8 @@ def main() -> None:
     rs.add_argument("--timeframe", default="1d")
     rs.add_argument("--no-save", action="store_true", help="print the report without storing it")
     rs.add_argument("--json", action="store_true", help="print the full report as JSON")
+    pt = sub.add_parser("portfolio-test", help="pre-registered test: Trend Following mixed 50/50 with buy & hold")
+    pt.add_argument("--out", default=None, help="where to write the JSON report (default: docs/results/ in the repo)")
     qa = sub.add_parser("quality", help="report coverage and gaps of the real market data")
     qa.add_argument("--json", action="store_true")
     args = ap.parse_args()
@@ -68,6 +70,19 @@ def main() -> None:
             print(json.dumps(rep, indent=2, default=str))
             return
         print_research(rep)
+    elif args.cmd == "portfolio-test":
+        from pathlib import Path
+
+        from tia.migrate import upgrade_head
+        from tia.research import portfolio
+
+        upgrade_head()
+        rep = portfolio.run(progress=lambda m: print("  " + m, flush=True))
+        out = Path(args.out) if args.out else Path(__file__).resolve().parents[2] / "docs" / "results" / "trend_companion.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(rep, indent=2, default=str) + "\n")
+        print_portfolio(rep)
+        print(f"Report written to {out}")
     elif args.cmd == "quality":
         from tia.db import session_scope
         from tia.migrate import upgrade_head
@@ -108,6 +123,25 @@ def main() -> None:
             r.pop("trades")
             r.pop("equity_curve")
             print(json.dumps(r, indent=2, default=str))
+
+
+def print_portfolio(rep: dict) -> None:
+    print(f"\n{rep['verdict']}: Trend Following {rep['params']} mixed with buy & hold, {rep['period']['from']} → "
+          f"{rep['period']['to']} (out of sample from {rep['split_date']})")
+    for g in rep["gates"]:
+        print(f"  [{'pass' if g['passed'] else 'FAIL'}] {g['label']}: {g['value']}")
+    for mix in [rep["main"], *rep["other_mixes"]]:
+        w = mix["hold_weight"]
+        for period in ("is", "oos"):
+            row = mix[period]
+            print(f"  hold {w:.0%} / strategy {1 - w:.0%}, {period:3}: " + "  ".join(
+                f"{name} Sharpe {row[name]['sharpe']} maxDD {row[name]['max_drawdown']} total {row[name]['total_return']}"
+                for name in ("blend", "buy_hold", "strategy")))
+    for market, mix in rep["by_market"].items():
+        row = mix["oos"]
+        print(f"  {market} only, oos: blend Sharpe {row['blend']['sharpe']} maxDD {row['blend']['max_drawdown']}  "
+              f"buy & hold Sharpe {row['buy_hold']['sharpe']} maxDD {row['buy_hold']['max_drawdown']}")
+    print(f"  trades: {rep['trades']}  exposure (oos): {rep['exposure_oos']}")
 
 
 def print_research(rep: dict) -> None:

@@ -7,9 +7,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from tia.catalog import CATALOG
 from tia.enums import is_real
 from tia.risk import RiskDecision
 from tia.strategies.base import InstrumentInfo, SignalCandidate
+
+NSE_INDICES = {s.symbol for s in CATALOG if s.exchange == "NSE" and s.instrument_type == "INDEX"}
 
 CCY = {"INR": "₹", "USD": "$"}
 
@@ -64,7 +67,7 @@ def explain_signal(
         lines.append(f"Daily trend: {htf_trend}.")
     if options_idea:
         lines.append(f"Options idea: {options_idea['summary']}")
-    if inst.market == "IN" and inst.symbol in ("NIFTY", "BANKNIFTY"):
+    if inst.market == "IN" and inst.symbol in NSE_INDICES:
         lines.append("Index signals are paper-traded on a futures proxy at the index price (basis ignored).")
     if not is_real(inst.data_feed):
         lines.append("Data is SIMULATED: treat this as a tentative illustration, not evidence of an edge.")

@@ -34,13 +34,16 @@ INTERVAL_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "1h": 60}
 FULL_PERIOD = {"1d": "max", "1h": "730d", "5m": "60d", "15m": "60d", "1m": "7d"}
 MAX_LOOKBACK_DAYS = {"1h": 725, "5m": 58, "15m": 58, "1m": 6}
 
-SPECIAL_TICKERS = {("NSE", "NIFTY"): "^NSEI", ("NSE", "BANKNIFTY"): "^NSEBANK"}
+SPECIAL_TICKERS = {
+    ("NSE", "NIFTY"): "^NSEI", ("NSE", "BANKNIFTY"): "^NSEBANK", ("NSE", "NIFTYNXT50"): "^NSMIDCP",
+    ("NSE", "FINNIFTY"): "NIFTY_FIN_SERVICE.NS",
+}
 
 Downloader = Callable[..., pd.DataFrame]
 
 
 def yahoo_ticker(symbol: str, exchange: str) -> str:
-    """NSE stocks get `.NS`; NIFTY/BANKNIFTY map to Yahoo's index tickers; US symbols are unchanged."""
+    """NSE stocks get `.NS`; NSE indices map to Yahoo's index tickers; US symbols are unchanged."""
     special = SPECIAL_TICKERS.get((exchange, symbol))
     if special:
         return special

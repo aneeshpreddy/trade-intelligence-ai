@@ -122,7 +122,7 @@ def _daily_frame(n=900, seed=3) -> pd.DataFrame:
     return frame
 
 
-@pytest.mark.parametrize("sid", ["trend_following", "pullback_uptrend"])
+@pytest.mark.parametrize("sid", ["trend_following", "pullback_uptrend", "index_trend"])
 def test_vector_signals_are_causal_and_match_evaluate(sid):
     from tia.strategies.base import InstrumentInfo, StrategyContext
     from tia.strategies.registry import get_strategy
@@ -305,3 +305,121 @@ def test_daily_pnl_sums_marks_by_local_date():
     t = engine.SimTrade("LONG", 0, 1, 3, 100, 103, 100, 95, None, "STOP", 5, 0.6, 0, 0, 0.6, [(1, 0.2), (2, 0.5), (3, 0.6)])
     s = engine.daily_pnl([t], prep)
     assert list(s.round(6)) == [0.2, 0.3, 0.1]
+
+
+# -- index trend (pre-registered Idea A) ---------------------------------------------------------------
+def test_index_trend_volatility_filter_flags_the_turbulent_stretch():
+    from tia.strategies.index_trend import high_vol
+
+    rng = np.random.default_rng(5)
+    rets = np.concatenate([rng.normal(0, 0.005, 400), rng.normal(0, 0.03, 40), rng.normal(0, 0.005, 100)])
+    c = 100 * np.exp(np.cumsum(rets))
+    hv = high_vol(c)
+    assert hv[:271].all()  # no year of volatility readings yet: no entries
+    assert hv[420:440].all()  # the turbulent stretch is in the top 20% of its year
+    assert not hv[300:400].all() and hv[300:400].mean() < 0.4
+
+
+def test_index_trend_needs_the_six_month_momentum_and_the_filter_only_removes_entries():
+    from tia.strategies.registry import get_strategy
+
+    strat = get_strategy("index_trend")
+    frame = _daily_frame()
+    on, off = strat.signals(frame, strat.params()), strat.signals(frame, strat.params({"vol_filter": False}))
+    assert not (on.long & ~off.long).any() and off.long.sum() > on.long.sum() > 0
+    c = frame["close"].to_numpy(float)
+    assert (c[126:][off.long[126:]] > c[:-126][off.long[126:]]).all()
+    assert len(strat.grid()) == 8
+
+
+def test_index_trend_is_researched_and_run_only_on_its_index_universe(research_db, monkeypatch):
+    from tia.catalog import spec_for
+    from tia.config import load_settings
+    from tia.models import Instrument
+    from tia.models import Strategy as StrategyRow
+    from tia.research import study
+    from tia.services.market_data import live_instrument
+    from tia.services.pipeline import Analysis
+    from tia.services.signals import run_strategies
+    from tia.strategies.registry import get_strategy, sync_strategies
+
+    _seed_daily(research_db, "NASDAQ:AAPL", date(2012, 1, 1), date(2024, 6, 30), seed=13, drift=0.0004)
+    monkeypatch.setattr(study, "PERM_ITERS", 50)
+    rep = study.run_study("index_trend", "1d")
+    assert rep["instruments"] == 2 and {p["instrument"] for p in rep["per_instrument"]} == {"NSE:NIFTY", "NYSE:SPY"}
+    assert len(rep["grid"]) == 8
+    assert study.save(rep) > 0  # a new strategy's row is written before the run that references it
+
+    strat = get_strategy("index_trend")
+    frame = _daily_frame()
+    k = int(np.flatnonzero(strat.signals(frame, strat.params()).long)[-1])
+    analysis = Analysis(frame.iloc[: k + 1].reset_index(drop=True), pd.DataFrame(columns=["pos"]))
+    with research_db(write=True) as s:
+        sync_strategies(s)
+        s.get(StrategyRow, "index_trend").enabled = True
+        made = {}
+        for key in ("NYSE:SPY", "NASDAQ:AAPL"):
+            inst: Instrument = live_instrument(s, spec_for(key), True)
+            made[key] = [x for x in run_strategies(s, inst, analysis, "1d", load_settings()) if x.strategy_id == "index_trend"]
+    assert len(made["NYSE:SPY"]) == 1 and made["NASDAQ:AAPL"] == []
+
+
+# -- trend following as a companion to buy & hold (pre-registered Idea B) ---------------------------
+def _fake_trade(entry_pos, marks, entry=100.0, risk=5.0):
+    return engine.SimTrade("LONG", entry_pos - 1, entry_pos, marks[-1][0], entry, entry, entry, entry - risk, None,
+                           "STOP", risk, 0.0, 0.0, 0.0, marks[-1][1], marks)
+
+
+class _FakePrep:
+    def __init__(self, days):
+        self.days = days
+
+
+def test_strategy_sleeve_caps_total_exposure():
+    from tia.research.portfolio import strategy_sleeve
+
+    days = [date(2024, 1, d) for d in range(1, 6)]
+    # each position: 1% risk x 100 / 2 = 50% exposure; three open on day 2 -> 150%, scaled by 1/1.5
+    trades = {k: [_fake_trade(1, [(1, 1.0), (2, 2.0)], risk=2.0)] for k in ("A", "B", "C")}
+    trades["A"].append(_fake_trade(3, [(3, -1.0)], risk=2.0))
+    sl = strategy_sleeve(trades, {k: _FakePrep(days) for k in trades})
+    assert sl.exposure[days[1]] == pytest.approx(1.5) and sl.exposure[days[3]] == pytest.approx(0.5)
+    assert sl.ret[days[1]] == pytest.approx(3 * 0.01 / 1.5) and sl.ret[days[2]] == pytest.approx(3 * 0.01 / 1.5)
+    assert sl.ret[days[3]] == pytest.approx(-0.01)
+
+
+def test_blend_rebalances_monthly_and_weights_drift_in_between():
+    from tia.research.portfolio import blend
+
+    idx = [date(2024, 1, 30), date(2024, 1, 31), date(2024, 2, 1)]
+    hold = pd.Series([0.10, 0.10, 0.10], index=idx)
+    strat = pd.Series([0.0, 0.0, 0.0], index=idx)
+    mix = blend(hold, strat, 0.5)
+    assert mix.iloc[0] == pytest.approx(0.05)
+    assert mix.iloc[1] == pytest.approx(0.055 / 1.05 * 1.0)  # hold has drifted to 0.55 of 1.05
+    assert mix.iloc[2] == pytest.approx(0.05)  # back to 50/50 on the month's first day
+    assert np.allclose(blend(hold, strat, 1.0), hold)
+
+
+def test_paired_block_bootstrap_share():
+    from tia.research.portfolio import block_bootstrap_share
+
+    rng = np.random.default_rng(1)
+    b = rng.normal(0.0003, 0.01, 1500)
+    assert block_bootstrap_share(b, b, draws=200) == 0.0  # strictly better is required
+    assert block_bootstrap_share(b + 0.002, b, draws=200) == 1.0
+    assert block_bootstrap_share(b[:30], b[:30]) is None
+
+
+def test_portfolio_test_end_to_end(research_db):
+    from tia.research import portfolio
+
+    rep = portfolio.run(keys=("NSE:NIFTY", "NYSE:SPY"))
+    assert rep["verdict"] in ("PASSED", "FAILED") and [g["id"] for g in rep["gates"]] == [g[0] for g in portfolio.GATES]
+    assert rep["instruments"] == ["NSE:NIFTY", "NYSE:SPY"] and rep["split_date"] == "2019-01-01"
+    assert rep["trades"]["in_sample"] > 0 and rep["trades"]["out_of_sample"] > 0
+    assert 0.0 <= rep["gates"][2]["value"] <= 1.0
+    assert set(rep["by_market"]) == {"IN", "US"} and len(rep["other_mixes"]) == 2
+    assert rep["exposure_oos"]["max"] > 0
+    with pytest.raises(ValueError, match="no real daily data"):
+        portfolio.run(keys=("NSE:NIFTY", "NASDAQ:TSLA"))

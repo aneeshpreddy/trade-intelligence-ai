@@ -45,7 +45,9 @@ LOGIN = "https://kite.zerodha.com/connect/login"
 KITE_INTERVAL = {"5m": "5minute", "15m": "15minute", "1h": "60minute", "1d": "day"}
 CHUNK_DAYS = {"5m": 60, "15m": 60, "1h": 365, "1d": 2000}  # per request, inside Kite's caps
 FULL_DAYS = {"5m": 60, "15m": 60, "1h": 365, "1d": 2000}  # a first fetch (the archive keeps older bars)
-INDEX_SYMBOLS = {"NIFTY": "NIFTY 50", "BANKNIFTY": "NIFTY BANK"}  # Kite's trading symbols for the indices
+INDEX_SYMBOLS = {  # Kite's trading symbols for the indices
+    "NIFTY": "NIFTY 50", "BANKNIFTY": "NIFTY BANK", "NIFTYNXT50": "NIFTY NEXT 50", "FINNIFTY": "NIFTY FIN SERVICE",
+}
 STRIKE_BAND = 0.07  # NSE chains: strikes within ±7% of spot (NIFTY strikes are 50 points apart)
 QUOTE_CHUNK = 200
 IST = cal.SESSIONS["IN"][0]

@@ -61,6 +61,6 @@ export function strategyName(id: string | null): string {
   if (!id) return "—";
   return {
     trend_breakout: "Trend Breakout", pattern_reversal: "Pattern Reversal", trend_following: "Trend Following",
-    pullback_uptrend: "Pullback in Uptrend",
+    pullback_uptrend: "Pullback in Uptrend", index_trend: "Index Trend",
   }[id] ?? id;
 }

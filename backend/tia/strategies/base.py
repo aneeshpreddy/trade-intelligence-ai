@@ -156,6 +156,8 @@ class Strategy(ABC):
     research_timeframes: tuple[str, ...] = ("1h", "1d")  # where research has enough real history
     research_grid: dict[str, list[Any]] = {}  # parameter values tried in research (cartesian product)
     enabled_by_default: bool = True
+    # Instrument keys the strategy is meant for (researched on and run live on); None: every instrument.
+    universe: tuple[str, ...] | None = None
     # False: the paper engine cannot yet manage this strategy's exits (trailing stop, exit condition,
     # time limit: V2 Stage C), so it is research-only and cannot be enabled for live signals.
     paper_ready: bool = True

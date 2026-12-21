@@ -200,7 +200,7 @@ place. `tests/test_migrations.py` upgrades and downgrades a database that alread
 | `providers/` | `MarketDataProvider` interface (`instruments`, `history`, `bars_since`), `SimulatedProvider`, and `YahooProvider` (ticker mapping, normalization, completed bars only; the download function is injectable, so tests run offline), `yahoo_options.py` (real US option chains: expiry and strike selection, mid or last price), and `kite.py` (Zerodha Kite Connect, read-only: candles through the same normalizer, NSE option chains from quotes). |
 | `analytics/` | Pure functions on DataFrames: `indicators.py`, `patterns.py`, `market_state.py`, and `analyze.py`, which runs all three. They have no database access, so they are easy to test and the backtester reuses them. |
 | `options/` | Black-Scholes price, Greeks and implied volatility; expiry calendars; synthetic chains with a volatility smile. |
-| `strategies/` | `Strategy` base class (timeframes it runs on, research timeframes and grid, `ExitPolicy`), `VectorStrategy` for whole-series rules, the rule sets, and `registry.py`, which syncs them into the `strategies` table. `ExitPolicy` is stored on signals and trades (`to_dict` / `from_dict`). A strategy with `paper_ready = False` would be research-only; all current ones can paper-trade. |
+| `strategies/` | `Strategy` base class (timeframes it runs on, research timeframes and grid, `ExitPolicy`), `VectorStrategy` for whole-series rules, the rule sets, and `registry.py`, which syncs them into the `strategies` table. `ExitPolicy` is stored on signals and trades (`to_dict` / `from_dict`). A strategy with `paper_ready = False` would be research-only; all current ones can paper-trade. `universe` (instrument keys) limits where a strategy is researched and run live; Index Trend uses it for its 8 indices. |
 | `scoring.py` | The 0–100 score (§5). |
 | `risk.py` | Position sizing, sizing per vehicle (`size_vehicles`: futures, intraday or delivery shares, US shares), round-trip costs (`trade_costs`, itemised for India). |
 | `execution.py` | Fill and exit rules shared by paper trading and backtests. |
@@ -215,6 +215,7 @@ place. `tests/test_migrations.py` upgrades and downgrades a database that alread
 | `services/options_service.py` | Option snapshots, latest chain with PCR and max pain, spread idea for a signal. |
 | `services/performance.py`, `services/backtest.py` | Metrics, and the single-instrument backtester (on the research engine). |
 | `research/engine.py`, `research/metrics.py`, `research/study.py` | Shared simulation engine; Sharpe, drawdown, random-entry test, deflated Sharpe, buy & hold; the study runner, gates and background job. |
+| `research/portfolio.py` | The pre-registered portfolio test (Trend Following mixed with buy & hold, `tia portfolio-test`). Its report goes to `docs/results/`, not `research_runs`, so it never changes whether a strategy is proven. |
 | `secrets.py`, `services/broker.py` | Keychain storage (`keyring`); the Zerodha login, session expiry and the choice of NSE provider. |
 | `services/feed.py` | `FeedEngine`: the run loop, the data-mode switch, the simulation clock and the simulated per-bar loop. |
 | `api/` | FastAPI routes under `/api` and request schemas. Interactive docs at `/docs`. |

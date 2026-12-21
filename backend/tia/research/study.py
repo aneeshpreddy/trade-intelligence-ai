@@ -133,6 +133,8 @@ def run_study(
         if progress:
             progress(msg)
 
+    if keys is None and strat.universe is not None:
+        keys = list(strat.universe)
     start = DAILY_START if timeframe == "1d" else None
     preps: dict[str, engine.Prepared] = {}
     skipped: list[str] = []
@@ -293,6 +295,7 @@ def _daily_closes(session: Session, inst: Instrument, start: datetime | None) ->
 def save(report: dict[str, Any]) -> int:
     with session_scope(write=True) as s:
         sync_strategies(s)  # the run references the strategy row
+        s.flush()  # a new strategy's row first: the unit of work does not order unrelated inserts
         row = ResearchRun(
             strategy_id=report["strategy_id"], strategy_version=report["strategy_version"],
             timeframe=report["timeframe"], verdict=report["verdict"], params=report["params"],
